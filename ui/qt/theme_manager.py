@@ -7,10 +7,11 @@ from PySide6.QtWidgets import QApplication
 from ui.theme.font_manager import FontManager
 from ui.theme.tokens import COLORS, DENSITY_SPACING, FONT_SIZES
 from utils.config_manager import ConfigManager
+from utils.resources import application_root
 
 
 VISUAL_STYLES = {"forticore_sentinel": "FortiCore Sentinel"}
-_STYLESHEET_PATH = Path(__file__).resolve().parents[1] / "theme" / "styles.qss"
+_STYLESHEET_PATH = application_root() / "ui" / "theme" / "styles.qss"
 
 
 def stylesheet_for(

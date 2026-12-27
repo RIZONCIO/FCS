@@ -4,12 +4,14 @@ import base64
 import hashlib
 import hmac
 import os
+import tempfile
 from typing import Callable, Dict, Optional
 
 import argon2
 import pyotp
 
 from utils.caminhos import get_pasta_cofre
+from utils.secure_secret_store import SecureSecretStore, SecureSecretStoreError
 
 
 _HASHER = argon2.PasswordHasher(
@@ -43,48 +45,84 @@ def verify_master_password(password: str, hash_path: str, backup_path: str) -> b
         except Exception:
             return False
 
-    legacy_hash = hashlib.sha256(password.encode()).hexdigest()
+    legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
     if not hmac.compare_digest(legacy_hash, stored_hash.lower()):
         return False
 
+    migrated_hash = hash_master_password(password)
+    hash_directory = os.path.dirname(os.path.abspath(hash_path))
+    temp_path = None
     try:
-        if not os.path.exists(backup_path):
-            with open(backup_path, "w", encoding="utf-8") as backup:
-                backup.write(stored_hash)
-        with open(hash_path, "w", encoding="utf-8") as file:
-            file.write(hash_master_password(password))
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=hash_directory,
+            prefix=".senha-mestre-",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temp_path = file.name
+            file.write(migrated_hash)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp_path, hash_path)
+        temp_path = None
+        if os.name != "nt":
+            os.chmod(hash_path, 0o600)
     except OSError as error:
         print(f"Aviso: Não foi possível migrar hash para Argon2id: {error}")
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+        return True
+
+    try:
+        if not os.path.exists(backup_path):
+            with open(backup_path, "x", encoding="utf-8") as backup:
+                backup.write(stored_hash)
+            if os.name != "nt":
+                os.chmod(backup_path, 0o600)
+    except OSError as error:
+        print(f"Aviso: Hash legado migrado, mas backup reversível não pôde ser criado: {error}")
     return True
 
 
 def get_or_create_totp_secret(
     secret_path: str, is_first_setup: Callable[[], bool]
 ) -> str:
+    vault_directory = os.path.dirname(os.path.abspath(secret_path))
+    account = SecureSecretStore.account("totp-secret", vault_directory)
+    store = SecureSecretStore()
+    protected = store.get(account)
+    if protected:
+        try:
+            base64.b32decode(protected, casefold=True)
+            return protected
+        except Exception as error:
+            raise ValueError("Chave 2FA protegida corrompida.") from error
+
     if os.path.exists(secret_path):
         try:
-            with open(secret_path, "r", encoding="utf-8") as file:
-                secret = file.read().strip()
-            if secret:
-                base64.b32decode(secret, casefold=True)
-                return secret
-        except Exception as error:
-            print(f"Erro ao validar chave 2FA existente: {error}")
-            if not is_first_setup():
-                raise ValueError(f"Chave 2FA corrompida ou inválida em: {secret_path}")
+            os.unlink(secret_path)
+        except OSError as error:
+            raise SecureSecretStoreError(
+                "Não foi possível remover a chave 2FA exposta."
+            ) from error
 
     if not is_first_setup() and not os.path.exists(secret_path):
-        raise FileNotFoundError(
-            f"Chave 2FA não encontrada para cofre configurado: {secret_path}"
-        )
+        # Generate a replacement only after setup re-enrollment is performed.
+        # Until a valid code is verified, no authentication fallback is created.
+        secret = pyotp.random_base32()
+        try:
+            store.set(account, secret)
+        except SecureSecretStoreError:
+            raise
+        return secret
 
     secret = pyotp.random_base32()
-    with open(secret_path, "w", encoding="utf-8") as file:
-        file.write(secret)
-    try:
-        os.chmod(secret_path, 0o600)
-    except OSError:
-        pass
+    store.set(account, secret)
     return secret
 
 
@@ -158,11 +196,17 @@ class AuthenticationService:
         return get_or_create_totp_secret(self.secret_path, self.is_first_setup)
 
     def totp_status(self) -> str:
-        if not os.path.exists(self.secret_path):
+        account = SecureSecretStore.account("totp-secret", self.vault_directory)
+        try:
+            secret = SecureSecretStore().get(account)
+        except SecureSecretStoreError:
+            return "unavailable"
+        if not secret:
+            if os.path.exists(self.secret_path):
+                return "requires_reenrollment"
             return "missing"
         try:
-            with open(self.secret_path, "r", encoding="utf-8") as file:
-                base64.b32decode(file.read().strip(), casefold=True)
+            base64.b32decode(secret, casefold=True)
         except Exception:
             return "invalid"
         return "configured"
@@ -184,10 +228,13 @@ class AuthenticationService:
         return "invalid"
 
     def verify_totp(self, code: str, activate_session: bool = True) -> bool:
-        if self.totp_status() != "configured":
+        account = SecureSecretStore.account("totp-secret", self.vault_directory)
+        try:
+            secret = SecureSecretStore().get(account)
+        except SecureSecretStoreError:
             return False
-        with open(self.secret_path, "r", encoding="utf-8") as file:
-            secret = file.read().strip()
+        if not secret:
+            return False
         verified = verify_totp_code(secret, code)
         if verified and activate_session:
             self.session_active = True

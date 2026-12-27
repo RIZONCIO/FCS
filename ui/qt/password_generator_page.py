@@ -463,10 +463,10 @@ class PasswordGeneratorPage(QWidget):
             clipboard = QApplication.clipboard()
             clipboard.setText(value)
             self._owned_clipboard_text = value
-            timeout = self.config_manager.get("auto_clear_clipboard_seconds", 30)
+            configured = self.config_manager.get("auto_clear_clipboard_seconds", 30)
+            timeout = configured if configured in (15, 30, 60) else 15
             self._clipboard_timer.stop()
-            if timeout:
-                self._clipboard_timer.start(timeout * 1000)
+            self._clipboard_timer.start(timeout * 1000)
         self.message.setText("Senha copiada; a limpeza automática segue suas configurações.")
 
     def _clear_owned_clipboard(self):

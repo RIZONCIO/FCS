@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
+from utils.secure_secret_store import SecureSecretStore, SecureSecretStoreError
+
 
 class CorruptSecurityState(ValueError):
     pass
@@ -31,6 +33,7 @@ class SecurityState:
         self._fail_closed_until = 0.0
         self.data = self._default_data()
         self.integrity_valid = True
+        self.load_failure = None
         self._load()
 
     def _default_data(self) -> Dict:
@@ -58,33 +61,35 @@ class SecurityState:
         }
 
     def _get_key(self, create: bool = True) -> bytes:
+        account = SecureSecretStore.account("security-state-hmac", str(self.directory))
+        store = SecureSecretStore()
+        protected = store.get(account)
+        if protected:
+            try:
+                return bytes.fromhex(protected)
+            except ValueError as error:
+                raise CorruptSecurityState("A chave protegida do estado está corrompida.") from error
         if self.key_path.exists():
             key = self.key_path.read_bytes()
             if len(key) < 32:
                 raise CorruptSecurityState("A chave de integridade do estado está corrompida.")
+            try:
+                store.set(account, key.hex())
+                self.key_path.unlink()
+            except (OSError, SecureSecretStoreError) as error:
+                raise CorruptSecurityState(
+                    "Não foi possível migrar a chave de integridade para armazenamento seguro."
+                ) from error
             return key
         if not create:
             raise CorruptSecurityState("A chave de integridade do estado está ausente.")
         key = secrets.token_bytes(32)
-        fd, temp_name = tempfile.mkstemp(
-            prefix=".authentication_security-", suffix=".tmp", dir=str(self.directory)
-        )
         try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(key)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temp_name, str(self.key_path))
-            if os.name == "nt":
-                os.system(f'attrib +H "{self.key_path}"')
-            else:
-                os.chmod(str(self.key_path), 0o600)
-        except Exception:
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-            raise
+            store.set(account, key.hex())
+        except SecureSecretStoreError as error:
+            raise CorruptSecurityState(
+                "Não foi possível criar a chave de integridade segura."
+            ) from error
         return key
 
     def _canonical_payload(self, payload: Dict) -> bytes:
@@ -122,7 +127,29 @@ class SecurityState:
             self._lock_until = float(self.data.get("lock_until", 0) or 0)
             self._fail_closed_until = float(self.data.get("fail_closed_until", 0) or 0)
             self.integrity_valid = True
-        except (OSError, json.JSONDecodeError, CorruptSecurityState, KeyError, TypeError, ValueError):
+        except (
+            OSError,
+            json.JSONDecodeError,
+            CorruptSecurityState,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as error:
+            cause_types = []
+            system_error_code = None
+            current_error = error
+            seen = set()
+            while current_error is not None and id(current_error) not in seen:
+                seen.add(id(current_error))
+                cause_types.append(type(current_error).__name__)
+                if system_error_code is None:
+                    system_error_code = getattr(current_error, "winerror", None)
+                current_error = current_error.__cause__
+            self.load_failure = {
+                "exception_type": type(error).__name__,
+                "cause_types": cause_types,
+                "system_error_code": system_error_code,
+            }
             self.integrity_valid = False
             self.data = self._default_data()
             self._lock_until = 0.0

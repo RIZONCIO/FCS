@@ -219,6 +219,11 @@ def test_import_saves_in_responsive_timer_batches(application, tmp_path, monkeyp
     assert manager.get_contact_entries() == []
     assert page._import_progress.minimumWidth() >= 440
     assert "0/2 (0%)" in page._import_progress.labelText()
+    page._import_progress.show()
+    application.processEvents()
+    import_bar = page._import_progress.progressBar()
+    assert import_bar.height() >= 24
+    assert import_bar.geometry().bottom() <= page._import_progress.contentsRect().bottom()
 
     for _attempt in range(50):
         if page._import_progress is None:
@@ -263,6 +268,11 @@ def test_vcard_export_progress_is_sized_and_reports_completion(
     assert progress is not None
     assert progress.minimumWidth() >= 440
     assert "0/2 (0%)" in progress.labelText()
+    progress.show()
+    application.processEvents()
+    export_bar = progress.progressBar()
+    assert export_bar.height() >= 24
+    assert export_bar.geometry().bottom() <= progress.contentsRect().bottom()
     for _attempt in range(50):
         if page._export_progress is None:
             break

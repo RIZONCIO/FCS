@@ -8,6 +8,7 @@ from typing import Dict, Optional, Tuple, Union
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
+from utils.resources import application_root
 
 
 class MascotManager:
@@ -65,8 +66,7 @@ class MascotManager:
         if base_dir:
             self.base_dir = Path(base_dir).resolve()
         else:
-            # Root directory is two levels up from ui/qt
-            self.base_dir = Path(__file__).resolve().parents[2]
+            self.base_dir = application_root()
 
         self.search_dirs = [
             self.base_dir / "assets" / "mascots",

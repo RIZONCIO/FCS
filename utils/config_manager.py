@@ -30,7 +30,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     
     # 3. Geral
     "auto_backup": True,                # Backup automático ao salvar
-    "auto_clear_clipboard_seconds": 30, # 0 (desativado), 15, 30, 60
+    "auto_clear_clipboard_seconds": 30, # 15, 30, 60; 0 exige fallback seguro de 15
     "notify_actions": True,             # Notificações visuais
     "start_minimized": False,           # Iniciar minimizado
     "sound_effects_enabled": True,      # Efeitos sonoros do aplicativo
@@ -38,7 +38,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     
     # 4. Segurança e Privacidade
     "auto_lock_minutes": 15,            # 0 (desativado), 5, 15, 30
-    "lock_on_minimize": False,          # Trancar cofre ao minimizar
+    "lock_on_minimize": True,           # Trancar cofre ao minimizar em novas instalações
     "clear_search_on_close": True,      # Limpar busca ao fechar ou alternar
     "environment_inspector_prompted": False,
 }

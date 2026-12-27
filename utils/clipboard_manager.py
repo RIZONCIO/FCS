@@ -15,7 +15,8 @@ class ClipboardManager:
 
         timeout = self.config_manager.get("auto_clear_clipboard_seconds", 30)
         self._owned_sensitive_text = text if sensitive else None
-        if self._owned_sensitive_text is not None and timeout > 0:
+        if self._owned_sensitive_text is not None:
+            timeout = timeout if timeout in (15, 30, 60) else 15
             self._clear_callback = self.scheduler.after(
                 timeout * 1000,
                 lambda: self._clear_if_unchanged(self._owned_sensitive_text),

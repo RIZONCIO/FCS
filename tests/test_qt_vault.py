@@ -206,12 +206,16 @@ def test_qt_vault_uses_disposable_keepass_for_crud_search_backup_and_lock(
     assert "Desbloqueie" in page.state_label.text()
     assert not authentication.session_active
 
-    assert manager.restore_database(backup_path)
+    secret = authentication.get_or_create_totp_secret()
+    assert manager.restore_database(
+        backup_path,
+        master_password=PASSWORD,
+        totp_code=pyotp.TOTP(secret).now(),
+    )
     assert manager._verify_database_integrity()
     manager.close_database()
     restarted_authentication = AuthenticationService(str(tmp_path))
-    with open(tmp_path / "chave_2fa.txt", "r", encoding="utf-8") as secret_file:
-        secret = secret_file.read().strip()
+    secret = restarted_authentication.get_or_create_totp_secret()
 
     def credentials_after_restart():
         if not restarted_authentication.verify_totp(

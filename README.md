@@ -93,6 +93,45 @@ Contribuições são bem-vindas. Antes de enviar alterações:
 Evite incluir cofres, chaves, credenciais, dados pessoais ou resultados contendo
 informações privadas em issues, commits ou relatórios.
 
+## Armazenamento local no Windows
+
+| Diretório | Finalidade |
+|---|---|
+| `C:\Program Files\FortiCoreSentinel\` | Instalação, executável, bibliotecas e recursos estáticos. Não contém dados pessoais. |
+| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\` | Cofre, HMAC, estado de autenticação, configurações, backups e relatórios locais. |
+| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\backups\` | Backups automáticos e pacotes de recuperação. |
+| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\environment_reports\` | Relatórios criptografados do Environment Inspector. |
+| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\.migration-backup\` | Cópia preservada da instalação anterior durante a migração. |
+
+O diretório é separado por conta Windows. Execuções pelo Python e pelo executável utilizam os mesmos caminhos de dados. Arquivos exportados pelo usuário podem ser gravados em uma pasta escolhida explicitamente e não fazem parte do armazenamento automático.
+
+## Build Windows reproduzível
+
+Instale as dependências de build em um ambiente Python limpo:
+
+```powershell
+python -m pip install -r requirements-build.txt
+```
+
+O ponto de entrada versionado é `main.py`. Gere uma distribuição `onedir`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -Version "1.0.0"
+```
+
+O script utiliza `FortiCoreSentinel.spec`, gera
+`dist\FortiCoreSentinel-1.0.0-windows.zip`, cria
+`dist\SHA256SUMS.txt` e não empacota o diretório `cofre`, testes, caches ou cofres reais.
+
+## Desempenho de inicialização
+
+O aplicativo grava medições locais sem credenciais ou dados pessoais em
+`%LOCALAPPDATA%\FortiCoreSentinel\Logs\startup-performance.json`.
+Os resultados comparativos, as causas identificadas e as limitações dos testes
+estão no [relatório de inicialização](./docs/startup-performance.md).
+As conclusões do ciclo de vida do tutorial e da auditoria de processos estão
+no [relatório do tutorial](./docs/tutorial-lifecycle-audit.md).
+
 ## Problemas e segurança
 
 - Relate bugs e solicitações pelo

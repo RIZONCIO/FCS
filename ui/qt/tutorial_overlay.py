@@ -1,4 +1,4 @@
-"""Interactive contextual tutorial overlay with responsive spotlight positioning."""
+"""Interactive contextual tutorial overlay with responsive spotlight positioning.s"""
 
 from __future__ import annotations
 
@@ -47,8 +47,7 @@ class TutorialCard(QFrame):
         self.config_manager = config_manager
         self.setObjectName("tutorialCard")
         self.setFixedWidth(self.DEFAULT_WIDTH)
-        self.setStyleSheet(
-            f"""
+        self.setStyleSheet(f"""
             QFrame#tutorialCard {{
                 background-color: {COLORS["surface"]};
                 border: 2px solid {COLORS["primary"]};
@@ -117,8 +116,7 @@ class TutorialCard(QFrame):
             QPushButton#tutorialPrimary:hover {{
                 background-color: {COLORS["primary_hover"]};
             }}
-            """
-        )
+            """)
 
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(24)
@@ -427,7 +425,12 @@ class TutorialOverlay(QWidget):
 
     def keyPressEvent(self, event):
         key = event.key()
-        if key in (Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if key in (
+            Qt.Key.Key_Right,
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+            Qt.Key.Key_Space,
+        ):
             self.next_step()
             event.accept()
         elif key in (Qt.Key.Key_Left, Qt.Key.Key_Backspace):
@@ -447,7 +450,9 @@ class TutorialOverlay(QWidget):
             self._HIGHLIGHT_PADDING,
             self._HIGHLIGHT_PADDING,
         ).contains(pos):
-            if self._target_widget and self._is_widget_effectively_visible(self._target_widget):
+            if self._target_widget and self._is_widget_effectively_visible(
+                self._target_widget
+            ):
                 event.ignore()
                 return
         event.accept()
@@ -499,7 +504,9 @@ class TutorialOverlay(QWidget):
                 # Switch tab only if child is a direct/indirect page widget inside tab widget
                 for tab_idx in range(container.count()):
                     tab_page = container.widget(tab_idx)
-                    if tab_page is child or (tab_page is not None and tab_page.isAncestorOf(widget)):
+                    if tab_page is child or (
+                        tab_page is not None and tab_page.isAncestorOf(widget)
+                    ):
                         if container.currentIndex() != tab_idx:
                             container.setCurrentIndex(tab_idx)
                         break
@@ -508,7 +515,9 @@ class TutorialOverlay(QWidget):
             if isinstance(ancestor, QScrollArea):
                 ancestor.ensureWidgetVisible(widget, 28, 28)
 
-    def _resolve_target_widget(self, step: TutorialStep) -> Tuple[Optional[QWidget], bool]:
+    def _resolve_target_widget(
+        self, step: TutorialStep
+    ) -> Tuple[Optional[QWidget], bool]:
         """Finds primary or fallback target widget and brings it into view if possible."""
         candidates = []
         if step.target_attr:
@@ -583,7 +592,9 @@ class TutorialOverlay(QWidget):
             self._sync_geometry()
 
             step = self.steps[self.current_index]
-            if self._target_widget is None or not self._is_widget_effectively_visible(self._target_widget):
+            if self._target_widget is None or not self._is_widget_effectively_visible(
+                self._target_widget
+            ):
                 resolved, is_fb = self._resolve_target_widget(step)
                 if resolved is not self._target_widget:
                     self._target_widget = resolved
@@ -624,7 +635,9 @@ class TutorialOverlay(QWidget):
                 pass
 
         self._sync_geometry()
-        self._target_widget, self._using_fallback_target = self._resolve_target_widget(step)
+        self._target_widget, self._using_fallback_target = self._resolve_target_widget(
+            step
+        )
         self._watch_target_hierarchy(self._target_widget)
         self._target_rect = self._compute_target_rect(self._target_widget)
 
@@ -682,10 +695,20 @@ class TutorialOverlay(QWidget):
 
         # Candidate rects for each side, strictly clamped inside overlay bounds
         side_candidates = {
-            "bottom": QPoint(clamp_x(tr.center().x() - card_w // 2), padded_tr.bottom() + spacing),
-            "top": QPoint(clamp_x(tr.center().x() - card_w // 2), padded_tr.top() - spacing - card_h),
-            "right": QPoint(padded_tr.right() + spacing, clamp_y(tr.center().y() - card_h // 2)),
-            "left": QPoint(padded_tr.left() - spacing - card_w, clamp_y(tr.center().y() - card_h // 2)),
+            "bottom": QPoint(
+                clamp_x(tr.center().x() - card_w // 2), padded_tr.bottom() + spacing
+            ),
+            "top": QPoint(
+                clamp_x(tr.center().x() - card_w // 2),
+                padded_tr.top() - spacing - card_h,
+            ),
+            "right": QPoint(
+                padded_tr.right() + spacing, clamp_y(tr.center().y() - card_h // 2)
+            ),
+            "left": QPoint(
+                padded_tr.left() - spacing - card_w,
+                clamp_y(tr.center().y() - card_h // 2),
+            ),
         }
 
         hint = self.steps[self.current_index].position_hint
@@ -696,7 +719,12 @@ class TutorialOverlay(QWidget):
             if side not in ordered_sides:
                 ordered_sides.append(side)
 
-        bounds = QRect(margin, margin, max(1, overlay_w - 2 * margin), max(1, overlay_h - 2 * margin))
+        bounds = QRect(
+            margin,
+            margin,
+            max(1, overlay_w - 2 * margin),
+            max(1, overlay_h - 2 * margin),
+        )
         chosen_pos: Optional[QPoint] = None
 
         # 1. Pick first side that fits completely inside bounds AND does not overlap target
@@ -717,7 +745,10 @@ class TutorialOverlay(QWidget):
                 QPoint(max_x, margin),
                 QPoint(margin, max_y),
                 QPoint(max_x, max_y),
-                QPoint(clamp_x((overlay_w - card_w) // 2), clamp_y((overlay_h - card_h) // 2)),
+                QPoint(
+                    clamp_x((overlay_w - card_w) // 2),
+                    clamp_y((overlay_h - card_h) // 2),
+                ),
             ]
 
             def overlap_area(pt: QPoint) -> int:
@@ -755,9 +786,9 @@ class TutorialOverlay(QWidget):
         if self._target_rect is not None:
             pad = self._HIGHLIGHT_PADDING
             safe_bounds = full_rect.adjusted(3, 3, -3, -3)
-            padded = QRectF(self._target_rect.adjusted(-pad, -pad, pad, pad)).intersected(
-                safe_bounds
-            )
+            padded = QRectF(
+                self._target_rect.adjusted(-pad, -pad, pad, pad)
+            ).intersected(safe_bounds)
             hole = QPainterPath()
             hole.addRoundedRect(padded, 10, 10)
             dim_path = path.subtracted(hole)
@@ -767,7 +798,9 @@ class TutorialOverlay(QWidget):
             painter.setPen(outer_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(
-                padded.adjusted(-2, -2, 2, 2).intersected(full_rect.adjusted(1, 1, -1, -1)),
+                padded.adjusted(-2, -2, 2, 2).intersected(
+                    full_rect.adjusted(1, 1, -1, -1)
+                ),
                 12,
                 12,
             )

@@ -1,4 +1,4 @@
-"""Qt dialogs and page for the existing KeePass-backed vault service."""
+"""Qt dialogs and page for the existing KeePass-backed vault service. s"""
 
 import io
 
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -36,7 +37,6 @@ from ui.widgets import AnimatedButton, MascotEmptyState, MascotWidget, StatusInd
 from utils.translations import translate_widget_tree
 from utils.url_handler import normalize_and_validate_url
 
-
 ENTRY_CATEGORIES = {
     "login": "Login",
     "document": "Documento",
@@ -44,6 +44,23 @@ ENTRY_CATEGORIES = {
     "license": "Licença",
     "secure_note": "Nota segura",
 }
+
+
+DEFAULT_TOTP_ACCOUNT_NAME = "Cofre Pessoal"
+TOTP_ISSUER_NAME = "FortiCore Sentinel"
+
+
+def build_totp_provisioning_uri(secret: str, account_name: str) -> str:
+    """Build a TOTP URI with issuer fixed and the configured vault name as account."""
+    import pyotp
+
+    normalized_name = " ".join(str(account_name or "").split()).strip()
+    if not normalized_name:
+        normalized_name = DEFAULT_TOTP_ACCOUNT_NAME
+    return pyotp.TOTP(secret).provisioning_uri(
+        name=normalized_name,
+        issuer_name=TOTP_ISSUER_NAME,
+    )
 
 
 class VaultAuthenticationDialog(QDialog):
@@ -78,7 +95,7 @@ class VaultAuthenticationDialog(QDialog):
 
         if self.first_setup:
             self.setWindowTitle("Configuração inicial — FortiCore Sentinel")
-            self.vault_name.setText("FortiCore Sentinel")
+            self.vault_name.setText(DEFAULT_TOTP_ACCOUNT_NAME)
             self.confirmation_entry = QLineEdit()
             self.confirmation_entry.setEchoMode(QLineEdit.EchoMode.Password)
             form.insertRow(0, "Nome do cofre:", self.vault_name)
@@ -106,14 +123,17 @@ class VaultAuthenticationDialog(QDialog):
         self.captcha_entry.hide()
         self.recovery_label.hide()
         self.recovery_entry.hide()
-        self.recovery_confirmation = QCheckBox("Salvei a chave de recuperação em local seguro")
+        self.recovery_confirmation = QCheckBox(
+            "Salvei a chave de recuperação em local seguro"
+        )
         self.recovery_confirmation.hide()
         layout.addWidget(self.recovery_confirmation)
         self._refresh_security_status()
-        layout.addWidget(QLabel("Os dados de autenticação são validados pelo serviço existente."))
+        layout.addWidget(
+            QLabel("Os dados de autenticação são validados pelo serviço existente.")
+        )
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
             "Configurar e desbloquear" if self.first_setup else "Desbloquear"
@@ -126,27 +146,44 @@ class VaultAuthenticationDialog(QDialog):
             translate_widget_tree(self, self.config_manager)
 
     def _add_totp_setup(self, layout, secret):
-        import pyotp
         import qrcode
 
-        name = self.vault_name.text().strip() or "FortiCore Sentinel"
-        uri = pyotp.TOTP(secret).provisioning_uri(
-            name=name, issuer_name="FortiCore Sentinel"
-        )
+        self._totp_secret = secret
+        uri = build_totp_provisioning_uri(secret, self.vault_name.text())
         image = qrcode.make(uri)
         image_bytes = io.BytesIO()
         image.save(image_bytes, format="PNG")
-        qr = QLabel()
-        pixmap = QPixmap()
-        pixmap.loadFromData(image_bytes.getvalue())
-        qr.setPixmap(pixmap)
-        qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(qr)
-        layout.addWidget(QLabel(f"Escaneie o QR e informe o código: {secret}"))
+        self.totp_qr_label = QLabel()
+        self.totp_qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._set_totp_qr_image(uri)
+        layout.addWidget(self.totp_qr_label)
+        self.totp_secret_label = QLabel(
+            f"Escaneie o QR e informe o código: {secret}"
+        )
+        layout.addWidget(self.totp_secret_label)
         self.code_entry = QLineEdit()
         self.code_entry.setMaxLength(6)
         self.code_entry.setPlaceholderText("Código TOTP de 6 dígitos")
         layout.addWidget(self.code_entry)
+        self.vault_name.textChanged.connect(self._refresh_totp_qr)
+
+    def _set_totp_qr_image(self, uri: str) -> None:
+        import qrcode
+
+        image = qrcode.make(uri)
+        image_bytes = io.BytesIO()
+        image.save(image_bytes, format="PNG")
+        pixmap = QPixmap()
+        pixmap.loadFromData(image_bytes.getvalue())
+        self.totp_qr_label.setPixmap(pixmap)
+
+    def _refresh_totp_qr(self, _text: str) -> None:
+        secret = getattr(self, "_totp_secret", None)
+        if not secret:
+            secret = getattr(self.authentication, "get_or_create_totp_secret")()
+            self._totp_secret = secret
+        uri = build_totp_provisioning_uri(secret, self.vault_name.text())
+        self._set_totp_qr_image(uri)
 
     def _refresh_security_status(self):
         if getattr(self, "first_setup", True):
@@ -218,7 +255,9 @@ class VaultAuthenticationDialog(QDialog):
                     status = self.authentication.get_authentication_status()
                 if status.captcha_required:
                     if not self.captcha_entry.text().strip():
-                        raise ValueError("Resolva o CAPTCHA exibido antes da tentativa.")
+                        raise ValueError(
+                            "Resolva o CAPTCHA exibido antes da tentativa."
+                        )
                     if not self.authentication.verify_captcha(
                         self.captcha_entry.text().strip()
                     ):
@@ -284,7 +323,9 @@ class VaultEntryDialog(QDialog):
         form.addRow("Notas:", self.notes_entry)
         layout.addLayout(form)
 
-        layout.addWidget(QLabel("Campos personalizados (campos protegidos permanecem ocultos):"))
+        layout.addWidget(
+            QLabel("Campos personalizados (campos protegidos permanecem ocultos):")
+        )
         self.properties = QTableWidget(0, 3)
         self.properties.setHorizontalHeaderLabels(("Campo", "Valor", "Protegido"))
         self.properties.horizontalHeader().setStretchLastSection(True)
@@ -341,7 +382,9 @@ class VaultEntryDialog(QDialog):
         row = self.properties.rowCount()
         self.properties.insertRow(row)
         self.properties.setItem(row, 0, QTableWidgetItem(key))
-        shown_value = "••••••" if protected and not self.reveal_protected.isChecked() else value
+        shown_value = (
+            "••••••" if protected and not self.reveal_protected.isChecked() else value
+        )
         value_item = QTableWidgetItem(shown_value)
         value_item.setData(Qt.ItemDataRole.UserRole, value if protected else None)
         self.properties.setItem(row, 1, value_item)
@@ -390,10 +433,7 @@ class VaultEntryDialog(QDialog):
                 continue
             value = value_item.text()
             original = value_item.data(Qt.ItemDataRole.UserRole)
-            if (
-                value == "••••••"
-                and original is not None
-            ):
+            if value == "••••••" and original is not None:
                 value = original
             if value.strip():
                 values[key] = value
@@ -451,7 +491,11 @@ class EntryDetailsDialog(QDialog):
         form = QFormLayout()
         self._sensitive_fields = []
         self.url = entry.get("url", "")
-        for label, key in (("Título:", "title"), ("Usuário:", "username"), ("URL:", "url")):
+        for label, key in (
+            ("Título:", "title"),
+            ("Usuário:", "username"),
+            ("URL:", "url"),
+        ):
             value = QLineEdit(entry.get(key, ""))
             value.setReadOnly(True)
             self._sensitive_fields.append(value)
@@ -473,9 +517,7 @@ class EntryDetailsDialog(QDialog):
         layout.addLayout(form)
         actions = QHBoxLayout()
         copy_username = QPushButton("Copiar usuário")
-        copy_username.clicked.connect(
-            lambda: self.copy_text(entry.get("username", ""))
-        )
+        copy_username.clicked.connect(lambda: self.copy_text(entry.get("username", "")))
         open_url = QPushButton("Abrir link")
         open_url.setEnabled(bool(self.url))
         open_url.clicked.connect(self._open_url)
@@ -501,9 +543,7 @@ class EntryDetailsDialog(QDialog):
                 row = table.rowCount()
                 table.insertRow(row)
                 table.setItem(row, 0, QTableWidgetItem(key))
-                item = QTableWidgetItem(
-                    "••••••" if key in protected else str(value)
-                )
+                item = QTableWidgetItem("••••••" if key in protected else str(value))
                 item.setData(Qt.ItemDataRole.UserRole, str(value))
                 table.setItem(row, 1, item)
             self._protected_table = table
@@ -522,13 +562,13 @@ class EntryDetailsDialog(QDialog):
     def _open_url(self):
         valid, normalized_url, error = normalize_and_validate_url(self.url)
         if not valid:
-            QMessageBox.warning(
-                self, "URL inválida", error or "URL não permitida."
-            )
+            QMessageBox.warning(self, "URL inválida", error or "URL não permitida.")
             return
         if not QDesktopServices.openUrl(QUrl(normalized_url)):
             QMessageBox.warning(
-                self, "Falha ao abrir link", "O Windows não conseguiu abrir o navegador."
+                self,
+                "Falha ao abrir link",
+                "O Windows não conseguiu abrir o navegador.",
             )
 
     def clear_sensitive_data(self):
@@ -585,6 +625,7 @@ class VaultPage(QWidget):
         self.manager = manager
         self._demo_manager = None
         self._demo_mode = False
+        self._real_entries_cache = None
         self.authentication = authentication
         self.unlock_callback = unlock_callback
         self.lock_callback = lock_callback
@@ -593,6 +634,11 @@ class VaultPage(QWidget):
         self.mask_passwords_by_default = True
         self._active_dialog = None
         self._all_entries = []
+        self._pending_entry_render = []
+        self._entry_render_index = 0
+        self._entry_render_timer = QTimer(self)
+        self._entry_render_timer.setSingleShot(True)
+        self._entry_render_timer.timeout.connect(self._render_pending_entry_batch)
         self._active_category = "all"
         self._build_ui()
         self.refresh()
@@ -604,8 +650,7 @@ class VaultPage(QWidget):
 
         self.demo_banner = QFrame()
         self.demo_banner.setObjectName("demoBanner")
-        self.demo_banner.setStyleSheet(
-            f"""
+        self.demo_banner.setStyleSheet(f"""
             QFrame#demoBanner {{
                 background-color: rgba(139, 92, 246, 0.16);
                 border: 1px solid {COLORS["primary"]};
@@ -618,8 +663,7 @@ class VaultPage(QWidget):
             QLabel#demoBannerSubtitle {{
                 color: {COLORS["muted"]};
             }}
-            """
-        )
+            """)
         banner_layout = QHBoxLayout(self.demo_banner)
         banner_layout.setContentsMargins(12, 8, 12, 8)
         banner_layout.setSpacing(8)
@@ -694,7 +738,9 @@ class VaultPage(QWidget):
         self.backup_button.clicked.connect(self.backup)
         backup_layout.addWidget(self.backup_button)
         self.restore_button = AnimatedButton("Restaurar")
-        self.restore_button.setIcon(phosphor_icon("arrow-counter-clockwise", COLORS["muted"]))
+        self.restore_button.setIcon(
+            phosphor_icon("arrow-counter-clockwise", COLORS["muted"])
+        )
         self.restore_button.clicked.connect(self.restore)
         backup_layout.addWidget(self.restore_button)
         toolbar_layout.addWidget(self.backup_controls)
@@ -742,16 +788,22 @@ class VaultPage(QWidget):
         self.table.setHorizontalHeaderLabels(
             ("TIPO", "SERVIÇO / CONTA", "USUÁRIO", "MODIFICADO")
         )
-        self.table.setSelectionBehavior(
-            QTableWidget.SelectionBehavior.SelectRows
-        )
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
         self.table.setAlternatingRowColors(True)
         self.table.cellDoubleClicked.connect(lambda _row, _column: self.view_entry())
         self.table.itemSelectionChanged.connect(self._selection_changed)
@@ -894,6 +946,7 @@ class VaultPage(QWidget):
         """Switches VaultPage temporarily to an isolated in-memory demo vault."""
         if self._active_dialog is not None:
             self._active_dialog.clear_sensitive_data()
+        self._real_entries_cache = self._all_entries
         self._demo_manager = demo_manager
         self._demo_mode = True
         self.manager = demo_manager
@@ -920,8 +973,9 @@ class VaultPage(QWidget):
         if self.table.rowCount() > 0:
             self.table.selectRow(0)
 
-    def exit_demo_mode(self):
+    def exit_demo_mode(self, refresh=True, defer_render=False):
         """Discards temporary demo data and restores the real vault interface."""
+        self.cancel_pending_entry_render()
         if self._active_dialog is not None:
             self._active_dialog.clear_sensitive_data()
         self._all_entries = []
@@ -937,7 +991,10 @@ class VaultPage(QWidget):
         self._demo_mode = False
         self.manager = self._real_manager
         self.demo_banner.setVisible(False)
-        self.refresh()
+        real_entries = self._real_entries_cache
+        self._real_entries_cache = None
+        if refresh:
+            self.refresh(defer_render=defer_render, entries=real_entries)
 
     def _handle_unlock_clicked(self):
         if self.is_demo_mode():
@@ -966,7 +1023,7 @@ class VaultPage(QWidget):
     def is_unlocked(self):
         return not self.manager.is_database_locked()
 
-    def refresh(self):
+    def refresh(self, defer_render=False, entries=None):
         self.table.setRowCount(0)
         if self.is_demo_mode():
             self.unlock_button.setEnabled(False)
@@ -986,7 +1043,7 @@ class VaultPage(QWidget):
             self._all_entries = self.manager.get_all_entries()
             selected_category = self._active_category
             self._populate_categories(selected_category)
-            self._filter_entries()
+            self._filter_entries(defer_render=defer_render)
             return
 
         unlocked = self.is_unlocked()
@@ -1020,16 +1077,16 @@ class VaultPage(QWidget):
         self.state_label.setText(
             "Entradas e categorias carregadas do cofre KeePass local."
         )
-        self._all_entries = self.manager.get_all_entries()
+        self._all_entries = (
+            entries if entries is not None else self.manager.get_all_entries()
+        )
         selected_category = self._active_category
         self._populate_categories(selected_category)
-        self._filter_entries()
+        self._filter_entries(defer_render=defer_render)
 
     @staticmethod
     def _entry_category(entry):
-        return str(
-            entry.get("custom_properties", {}).get("entry_type", "login")
-        )
+        return str(entry.get("custom_properties", {}).get("entry_type", "login"))
 
     def _populate_categories(self, selected_category):
         counts = {}
@@ -1042,14 +1099,14 @@ class VaultPage(QWidget):
         all_item = QListWidgetItem(f"Todas · {len(self._all_entries)}")
         all_item.setData(Qt.ItemDataRole.UserRole, "all")
         self.category_list.addItem(all_item)
-        for key in sorted(counts, key=lambda value: ENTRY_CATEGORIES.get(value, value).casefold()):
+        for key in sorted(
+            counts, key=lambda value: ENTRY_CATEGORIES.get(value, value).casefold()
+        ):
             label = ENTRY_CATEGORIES.get(key, key)
             item = QListWidgetItem(f"{label}     {counts[key]}")
             item.setData(Qt.ItemDataRole.UserRole, key)
             self.category_list.addItem(item)
-        matching = self.category_list.findItems(
-            f"*", Qt.MatchFlag.MatchWildcard
-        )
+        matching = self.category_list.findItems("*", Qt.MatchFlag.MatchWildcard)
         selected_item = next(
             (
                 item
@@ -1068,7 +1125,7 @@ class VaultPage(QWidget):
         self._active_category = current.data(Qt.ItemDataRole.UserRole)
         self._filter_entries()
 
-    def _filter_entries(self):
+    def _filter_entries(self, defer_render=False):
         query = self.search_entry.text().strip()
         entries = self.manager.search_entries(query) if query else self._all_entries
         if self._active_category != "all":
@@ -1077,27 +1134,59 @@ class VaultPage(QWidget):
                 for entry in entries
                 if self._entry_category(entry) == self._active_category
             ]
+        self.cancel_pending_entry_render()
         self.table.setRowCount(0)
-        for entry in entries:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            category = self._entry_category(entry)
-            category = ENTRY_CATEGORIES.get(category, category or "Login")
-            values = (
-                category,
-                entry.get("title", ""),
-                entry.get("username", ""),
-                entry.get("modified", ""),
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, entry)
-                self.table.setItem(row, column, item)
+        if defer_render and entries:
+            self._pending_entry_render = entries
+            self._entry_render_index = 0
+            self._entry_render_timer.start(1)
+        else:
+            self.table.setRowCount(len(entries))
+            for row, entry in enumerate(entries):
+                self._populate_entry_row(row, entry)
         self.entry_count_label.setText(f"{len(entries)} entradas")
         self._render_details(None)
-        if entries:
+        if entries and not defer_render:
             self.table.selectRow(0)
+
+    def cancel_pending_entry_render(self):
+        self._entry_render_timer.stop()
+        self._pending_entry_render = []
+        self._entry_render_index = 0
+
+    def _render_pending_entry_batch(self):
+        batch_end = min(self._entry_render_index + 100, len(self._pending_entry_render))
+        self.table.setUpdatesEnabled(False)
+        try:
+            for index in range(self._entry_render_index, batch_end):
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                self._populate_entry_row(row, self._pending_entry_render[index])
+        finally:
+            self.table.setUpdatesEnabled(True)
+        self._entry_render_index = batch_end
+        if batch_end < len(self._pending_entry_render):
+            self._entry_render_timer.start(1)
+            return
+        self._pending_entry_render = []
+        self._entry_render_index = 0
+        if self.table.rowCount():
+            self.table.selectRow(0)
+
+    def _populate_entry_row(self, row, entry):
+        category = self._entry_category(entry)
+        category = ENTRY_CATEGORIES.get(category, category or "Login")
+        values = (
+            category,
+            entry.get("title", ""),
+            entry.get("username", ""),
+            entry.get("modified", ""),
+        )
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(str(value))
+            if column == 0:
+                item.setData(Qt.ItemDataRole.UserRole, entry)
+            self.table.setItem(row, column, item)
 
     def _selected_entry(self):
         row = self.table.currentRow()
@@ -1193,6 +1282,7 @@ class VaultPage(QWidget):
             dialog.deleteLater()
 
     def clear_sensitive_data(self):
+        self.cancel_pending_entry_render()
         if self._active_dialog is not None:
             self._active_dialog.clear_sensitive_data()
         if self._demo_mode:
@@ -1201,6 +1291,7 @@ class VaultPage(QWidget):
             self._demo_manager = None
             self._demo_mode = False
             self.manager = self._real_manager
+            self._real_entries_cache = None
             self.demo_banner.setVisible(False)
         self._all_entries = []
         self.table.setRowCount(0)
@@ -1214,7 +1305,9 @@ class VaultPage(QWidget):
             dialog.setWindowTitle("Nova entrada (Demonstração — apenas em memória)")
             if self._execute_dialog(dialog) != QDialog.DialogCode.Accepted:
                 return
-            if self._demo_manager is not None and self._demo_manager.add_entry(**dialog.values()):
+            if self._demo_manager is not None and self._demo_manager.add_entry(
+                **dialog.values()
+            ):
                 self.refresh()
                 if self.notify_action is not None:
                     self.notify_action(
@@ -1224,7 +1317,9 @@ class VaultPage(QWidget):
             return
 
         if not self.is_unlocked():
-            QMessageBox.information(self, "Cofre bloqueado", "Desbloqueie o cofre primeiro.")
+            QMessageBox.information(
+                self, "Cofre bloqueado", "Desbloqueie o cofre primeiro."
+            )
             return
         dialog = VaultEntryDialog(
             mask_password=self.mask_passwords_by_default, parent=self
@@ -1357,8 +1452,29 @@ class VaultPage(QWidget):
             return
         if self.is_unlocked():
             self.lock_callback()
-        if self.manager.restore_database(path):
+        master_password, accepted = QInputDialog.getText(
+            self,
+            "Credencial do cofre",
+            "Senha mestra original:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted or not master_password:
+            return
+        totp_code, accepted = QInputDialog.getText(
+            self,
+            "Segundo fator",
+            "Código TOTP original (6 dígitos):",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return
+        if self.manager.restore_database(
+            path,
+            master_password=master_password,
+            totp_code=totp_code or None,
+        ):
             self.refresh()
             if self.notify_action is not None:
-                self.notify_action("Backup restaurado e verificado.", "backup_completed")
-
+                self.notify_action(
+                    "Backup restaurado e verificado.", "backup_completed"
+                )

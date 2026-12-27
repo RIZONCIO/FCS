@@ -1,4 +1,4 @@
-"""Qt settings panel backed by the existing persistent ConfigManager."""
+"""Qt settings panel backed by the existing persistent ConfigManager.s"""
 
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer
 from PySide6.QtWidgets import (
@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QSlider,
     QStackedWidget,
@@ -25,7 +24,6 @@ from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton, StatusIndicator
 from utils.sound_manager import SoundManager
 from utils.translations import SUPPORTED_LANGUAGES, tr
-
 
 SETTING_CATEGORIES = (
     ("Aparência", "paint-brush", "Fontes e espaçamento da interface."),
@@ -209,11 +207,11 @@ class SettingsPage(QWidget):
             self.config_manager.get("language", "pt-BR"),
         )
         self.language_combo.currentIndexChanged.connect(
-            lambda _index: self._change_language(
-                self.language_combo.currentData()
-            )
+            lambda _index: self._change_language(self.language_combo.currentData())
         )
-        form.addRow(tr(self.config_manager, "language", "Idioma") + ":", self.language_combo)
+        form.addRow(
+            tr(self.config_manager, "language", "Idioma") + ":", self.language_combo
+        )
         identity = QLabel("FortiCore Sentinel · modo escuro")
         identity.setObjectName("sectionTitle")
         form.addRow("Identidade visual:", identity)
@@ -267,9 +265,7 @@ class SettingsPage(QWidget):
                 "qt_window_width",
                 value,
                 self.width_spin,
-                lambda: self.main_window.resize(
-                    value, self.main_window.height()
-                ),
+                lambda: self.main_window.resize(value, self.main_window.height()),
             )
         )
         form.addRow("Largura inicial (px):", self.width_spin)
@@ -281,9 +277,7 @@ class SettingsPage(QWidget):
                 "qt_window_height",
                 value,
                 self.height_spin,
-                lambda: self.main_window.resize(
-                    self.main_window.width(), value
-                ),
+                lambda: self.main_window.resize(self.main_window.width(), value),
             )
         )
         form.addRow("Altura inicial (px):", self.height_spin)
@@ -371,9 +365,7 @@ class SettingsPage(QWidget):
         layout.addWidget(self.sound_event_combo)
         preview_row = QHBoxLayout()
         self.preview_button = AnimatedButton("Reproduzir prévia")
-        self.preview_button.setIcon(
-            phosphor_icon("play", COLORS["primary"])
-        )
+        self.preview_button.setIcon(phosphor_icon("play", COLORS["primary"]))
         self.preview_button.clicked.connect(self._preview_sound)
         preview_row.addWidget(self.preview_button)
         self.sound_status = QLabel()
@@ -480,7 +472,13 @@ class SettingsPage(QWidget):
             self.main_window.apply_language()
 
     def refresh_language(self):
-        category_keys = ("appearance", "interface", "notifications", "sound_effects", "behavior")
+        category_keys = (
+            "appearance",
+            "interface",
+            "notifications",
+            "sound_effects",
+            "behavior",
+        )
         for index, key in enumerate(category_keys):
             item = self.category_list.item(index)
             if item is not None:
@@ -515,7 +513,9 @@ class SettingsPage(QWidget):
                 self._restore_control(control, old_value)
             detail = f"{error}"
             if rollback_error is not None:
-                detail += f"\nTambém falhou a restauração do valor anterior: {rollback_error}"
+                detail += (
+                    f"\nTambém falhou a restauração do valor anterior: {rollback_error}"
+                )
             self._show_error("Falha ao salvar preferência", detail)
             return False
         return True
@@ -550,9 +550,7 @@ class SettingsPage(QWidget):
         if not self._persist(
             "sound_volume", self.volume_slider.value(), self.volume_slider
         ):
-            self.sound_manager.set_volume(
-                self.config_manager.get("sound_volume", 50)
-            )
+            self.sound_manager.set_volume(self.config_manager.get("sound_volume", 50))
 
     def flush_pending_settings(self):
         if self._volume_timer.isActive():
@@ -569,7 +567,9 @@ class SettingsPage(QWidget):
                 if path is None
             ]
         except (OSError, RuntimeError, ValueError) as error:
-            self.sound_availability.setText(f"Não foi possível verificar os WAVs: {error}")
+            self.sound_availability.setText(
+                f"Não foi possível verificar os WAVs: {error}"
+            )
             return
         text = f"WAVs disponíveis: {count}/{len(available)}."
         if missing:
@@ -583,7 +583,9 @@ class SettingsPage(QWidget):
             self.sound_status.setText("Ative os efeitos sonoros para ouvir a prévia.")
             return
         if self.config_manager.get("sound_volume", 50) == 0:
-            self.sound_status.setText("Aumente o volume acima de 0% para ouvir a prévia.")
+            self.sound_status.setText(
+                "Aumente o volume acima de 0% para ouvir a prévia."
+            )
             return
         if self.sound_manager.play(event):
             self.sound_status.setText("Solicitação de reprodução enviada.")
@@ -616,5 +618,3 @@ class SettingsPage(QWidget):
             self.main_window.start_vault_tutorial()
         elif hasattr(self.main_window, "show_page"):
             self.main_window.show_page(0)
-
-

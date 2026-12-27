@@ -7,6 +7,7 @@ import wave
 from pathlib import Path
 
 from utils.config_manager import ConfigManager
+from utils.resources import application_root
 
 
 class SoundManager:
@@ -44,7 +45,7 @@ class SoundManager:
 
     def __init__(self, config_manager=None, sound_directory=None, media_directory=None):
         self.config_manager = config_manager or ConfigManager.get_instance()
-        project_root = Path(__file__).resolve().parent.parent
+        project_root = application_root()
         self.sound_directory = Path(
             sound_directory or project_root / "assets" / "sounds" / "windows7"
         )

@@ -6,6 +6,7 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPixmap
 import qtawesome as qta
+from utils.resources import application_root
 
 
 APP_ICON_FILENAME = "Mascote-Urso-logo.ico"
@@ -19,7 +20,7 @@ def phosphor_icon(name: str, color: str):
 
 def get_app_icon_path(base_dir: Optional[Path] = None) -> Optional[Path]:
     """Resolves the official mascot ICO path with fallback to legacy logo.ico."""
-    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parents[3]
+    root = Path(base_dir) if base_dir is not None else application_root()
     img_dir = root / "img"
     for candidate in (APP_ICON_FILENAME, LEGACY_ICON_FILENAME):
         path = img_dir / candidate

@@ -2,13 +2,22 @@ import os
 import hashlib
 import hmac
 import shutil
+import json
+import base64
+import tempfile
 from datetime import datetime
 from typing import List, Dict, Optional
 import secrets
 import time
+import ctypes
+from ctypes import wintypes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from argon2.low_level import hash_secret_raw, Type as Argon2Type
+import argon2
 
 
 from utils.caminhos import get_pasta_cofre
+from utils.secure_secret_store import SecureSecretStore, SecureSecretStoreError
 
 
 class KeePassManager:
@@ -38,25 +47,45 @@ class KeePassManager:
         if not os.path.exists(self.pasta_cofre):
             os.makedirs(self.pasta_cofre)
 
+    @staticmethod
+    def _set_hidden_attribute(path: str) -> None:
+        if os.name != "nt":
+            return
+        FILE_ATTRIBUTE_HIDDEN = 0x2
+        current = ctypes.windll.kernel32.GetFileAttributesW(wintypes.LPCWSTR(path))
+        if current == -1:
+            raise OSError("Não foi possível consultar os atributos do arquivo.")
+        if not ctypes.windll.kernel32.SetFileAttributesW(
+            wintypes.LPCWSTR(path),
+            wintypes.DWORD(current | FILE_ATTRIBUTE_HIDDEN),
+        ):
+            raise OSError("Não foi possível definir o atributo oculto do arquivo.")
+
     def _notify(self, level: str, title: str, message: str):
         if self.notification_handler is not None:
             return self.notification_handler(level, title, message)
-        if level == "info":
-            from utils.notifications import show_info
-
-            return show_info(title, message)
-        from utils.notifications import messagebox
-
-        return getattr(messagebox, f"show{level}")(title, message)
+        try:
+            if level == "info":
+                from utils.notifications import show_info
+                return show_info(title, message)
+            from utils.notifications import messagebox
+            return getattr(messagebox, f"show{level}")(title, message)
+        except ImportError:
+            import tkinter.messagebox
+            function = (
+                tkinter.messagebox.showinfo
+                if level == "info"
+                else getattr(tkinter.messagebox, f"show{level}", tkinter.messagebox.showerror)
+            )
+            return function(title, message)
 
     def _close_auth_session(self) -> bool:
         try:
             if self.session_closer is not None:
                 self.session_closer()
             else:
-                from assets.autenticacao_2fa import encerrar_sessao
-
-                encerrar_sessao()
+                from core.authentication_service import AuthenticationService
+                AuthenticationService(self.pasta_cofre).close_session()
             return True
         except Exception as error:
             self._notify(
@@ -72,32 +101,55 @@ class KeePassManager:
 
     def _ensure_hmac_key(self, creating_new: bool = False):
         """Garante que existe uma chave HMAC para cofre novo ou valida chave existente"""
-        if not os.path.exists(self.hmac_key_path):
-            if self.database_exists() and not creating_new:
-                raise FileNotFoundError(
-                    f"Chave HMAC não encontrada para o cofre existente: {self.hmac_key_path}. "
-                    "Assinaturas não podem ser verificadas nem regeneradas sobre dados não verificados."
-                )
-            # Gerar nova chave HMAC apenas para cofre novo
-            hmac_key = secrets.token_bytes(32)  # 256 bits
-            with open(self.hmac_key_path, "wb") as f:
-                f.write(hmac_key)
+        account = SecureSecretStore.account("database-hmac", self.pasta_cofre)
+        store = SecureSecretStore()
+        protected = store.get(account)
+        if protected:
+            return
+        if os.path.exists(self.hmac_key_path):
+            with open(self.hmac_key_path, "rb") as file:
+                hmac_key = file.read()
+            if len(hmac_key) < 32:
+                raise ValueError("Chave HMAC corrompida ou incompleta.")
             try:
-                os.chmod(self.hmac_key_path, 0o600)
-            except Exception:
-                pass
-            if os.name == "nt":  # Windows
-                try:
-                    os.system(f'attrib +H "{self.hmac_key_path}"')
-                except Exception:
-                    pass
+                store.set(account, hmac_key.hex())
+                os.unlink(self.hmac_key_path)
+                return
+            except (OSError, SecureSecretStoreError) as error:
+                raise ValueError(
+                    "Não foi possível migrar a chave HMAC para armazenamento seguro."
+                ) from error
+        if self.database_exists() and not creating_new:
+            raise FileNotFoundError(
+                "Chave HMAC protegida não encontrada para o cofre existente. "
+                "Assinaturas não podem ser verificadas nem regeneradas sobre dados não verificados."
+            )
+        hmac_key = secrets.token_bytes(32)
+        try:
+            store.set(account, hmac_key.hex())
+        except SecureSecretStoreError as error:
+            raise ValueError(
+                "Não foi possível criar a chave HMAC protegida."
+            ) from error
 
     def _get_hmac_key(self) -> bytes:
         """Obtém a chave HMAC"""
-        if not os.path.exists(self.hmac_key_path):
+        account = SecureSecretStore.account("database-hmac", self.pasta_cofre)
+        protected = SecureSecretStore().get(account)
+        if protected:
+            try:
+                key = bytes.fromhex(protected)
+            except ValueError as error:
+                raise ValueError("Chave HMAC protegida corrompida.") from error
+        else:
             self._lazy_init(creating_new=False)
-        with open(self.hmac_key_path, "rb") as f:
-            key = f.read()
+            protected = SecureSecretStore().get(account)
+            if not protected:
+                raise FileNotFoundError("Chave HMAC protegida não existe.")
+            try:
+                key = bytes.fromhex(protected)
+            except ValueError as error:
+                raise ValueError("Chave HMAC protegida corrompida.") from error
         if len(key) < 32:
             raise ValueError("Chave HMAC corrompida ou incompleta.")
         return key
@@ -120,9 +172,7 @@ class KeePassManager:
         if self.credential_provider is not None:
             password = self.credential_provider()
         else:
-            from assets.autenticacao_2fa import obter_senha_mestre
-
-            password = obter_senha_mestre()
+            return None
 
         if password:
             self.master_password = password
@@ -146,14 +196,11 @@ class KeePassManager:
             # 1. Salvar o banco primeiro
             self.db.save()
 
-            # 2. Aguardar um momento para o sistema operacional finalizar a escrita
-            time.sleep(0.1)
-
-            # 3. Verificar se o arquivo foi realmente escrito
+            # 2. Confirmar a gravação síncrona antes de atualizar os dados de integridade.
             if not os.path.exists(self.db_path):
                 return False
 
-            # 4. APENAS AGORA calcular e salvar o HMAC
+            # 3. Somente agora calcular e salvar o HMAC.
             if not self._save_database_hmac():
                 return False
 
@@ -323,11 +370,10 @@ class KeePassManager:
                         return False
                     time.sleep(0.2)
 
-            # Tornar arquivo HMAC oculto
-            if os.name == "nt":  # Windows
+            if os.name == "nt":
                 try:
-                    os.system(f'attrib +H "{hmac_file}"')
-                except Exception:
+                    self._set_hidden_attribute(hmac_file)
+                except OSError:
                     pass
 
             return True
@@ -342,6 +388,113 @@ class KeePassManager:
 
             self.config_manager = ConfigManager.get_instance()
         return self.config_manager.get("auto_backup", True) is True
+
+    def _recovery_password(self) -> Optional[str]:
+        if self.master_password:
+            return self.master_password
+        if self.credential_provider is not None:
+            password = self.credential_provider()
+            if password:
+                self.master_password = password
+                return password
+        return self._get_master_password()
+
+    @staticmethod
+    def _derive_recovery_key(password: str, salt: bytes) -> bytes:
+        return hash_secret_raw(
+            secret=password.encode("utf-8"),
+            salt=salt,
+            time_cost=3,
+            memory_cost=65536,
+            parallelism=4,
+            hash_len=32,
+            type=Argon2Type.ID,
+        )
+
+    def _create_recovery_package(self, kdbx_path: str, recovery_path: str) -> None:
+        password = self._recovery_password()
+        if not password:
+            raise ValueError("A senha mestra não está disponível para proteger o backup.")
+
+        hmac_key = self._get_hmac_key()
+        totp_account = SecureSecretStore.account("totp-secret", self.pasta_cofre)
+        security_account = SecureSecretStore.account("security-state-hmac", self.pasta_cofre)
+        store = SecureSecretStore()
+        totp_secret = store.get(totp_account)
+        security_key = store.get(security_account)
+        if not totp_secret:
+            totp_secret = None
+        if not security_key:
+            security_key = None
+
+        optional_files = {}
+        for name in (
+            "senha_mestre.txt",
+            "senha_mestre.txt.bak",
+            "config_cofre.txt",
+            "authentication_security.json",
+            "app_config.json",
+        ):
+            path = os.path.join(self.pasta_cofre, name)
+            if os.path.exists(path):
+                with open(path, "rb") as file:
+                    optional_files[name] = file.read()
+
+        package = {
+            "format": "FortiCoreRecovery",
+            "version": 1,
+            "totp_secret": totp_secret,
+            "hmac_key": hmac_key.hex(),
+            "security_state_key": security_key,
+            "files": {
+                name: base64.b64encode(content).decode("ascii")
+                for name, content in optional_files.items()
+            },
+        }
+        plaintext = json.dumps(package, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        salt = secrets.token_bytes(16)
+        nonce = secrets.token_bytes(12)
+        key = self._derive_recovery_key(password, salt)
+        ciphertext = AESGCM(key).encrypt(nonce, plaintext, b"FortiCore-Recovery-v1")
+
+        with open(kdbx_path, "rb") as file:
+            kdbx_sha256 = hashlib.sha256(file.read()).hexdigest()
+        with open(kdbx_path + ".hmac", "r", encoding="utf-8") as file:
+            kdbx_hmac = file.read().strip()
+
+        envelope = {
+            "format": "FortiCoreRecovery",
+            "version": 1,
+            "kdbx_sha256": kdbx_sha256,
+            "kdbx_hmac": kdbx_hmac,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+        }
+
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=os.path.dirname(os.path.abspath(recovery_path)),
+                prefix=".forticore-recovery-",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temp_path = file.name
+                json.dump(envelope, file, ensure_ascii=False, sort_keys=True)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp_path, recovery_path)
+            temp_path = None
+        except Exception:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+            raise
 
     def _create_automatic_backup(self):
         if self._auto_backup_in_progress:
@@ -360,17 +513,31 @@ class KeePassManager:
     def _copy_verified_backup(self, backup_path: str):
         if not self.database_exists():
             raise FileNotFoundError("O arquivo do cofre não existe.")
-        if not os.path.exists(self.hmac_key_path):
+        os.makedirs(os.path.dirname(os.path.abspath(backup_path)), exist_ok=True)
+        destinations = (
+            backup_path,
+            backup_path + ".hmac",
+            backup_path + ".recovery",
+        )
+        for destination in destinations:
+            if os.path.exists(destination):
+                raise FileExistsError(
+                    f"O arquivo de backup já existe: {destination}"
+                )
+        try:
+            self._get_hmac_key()
+        except (FileNotFoundError, ValueError, SecureSecretStoreError):
             raise FileNotFoundError("A chave HMAC do cofre não existe.")
         if not self._verify_database_integrity():
             raise ValueError("O cofre não passou na verificação de integridade.")
 
+        recovery_path = backup_path + ".recovery"
+        self._create_recovery_package(self.db_path, recovery_path)
         files = (
             (self.db_path, backup_path),
             (self.db_path + ".hmac", backup_path + ".hmac"),
-            (self.hmac_key_path, backup_path + ".hmac_key"),
         )
-        created_files = []
+        created_files = [recovery_path]
         try:
             for source, destination in files:
                 if os.path.exists(destination):
@@ -400,8 +567,10 @@ class KeePassManager:
         if not os.path.exists(self.db_path):
             return True  # Não existe ainda (cofre novo em criação)
 
-        # Para cofres existentes, verificar se a chave HMAC existe
-        if not os.path.exists(self.hmac_key_path):
+        # Para cofres existentes, verificar se a chave HMAC protegida existe
+        try:
+            self._get_hmac_key()
+        except (FileNotFoundError, ValueError, SecureSecretStoreError):
             print("Erro de integridade: Chave HMAC ausente para cofre existente.")
             return False
 
@@ -1028,98 +1197,223 @@ class KeePassManager:
             self._notify("error", "Erro", f"Erro ao fazer backup: {str(e)}")
             return False
 
-    def restore_database(self, backup_path: str) -> bool:
-        """Restaura somente backups com HMAC e chave verificáveis."""
+    def restore_database(
+        self,
+        backup_path: str,
+        master_password: Optional[str] = None,
+        totp_code: Optional[str] = None,
+    ) -> bool:
+        """Restaura transacionalmente um pacote de recuperação completo."""
+        snapshot_dir = None
         try:
-            import tempfile
-
             if not os.path.exists(backup_path):
                 self._notify("error", "Erro", "Arquivo de backup não encontrado!")
                 return False
-
             if os.path.abspath(backup_path) == os.path.abspath(self.db_path):
                 raise ValueError("Selecione um backup, não o arquivo do cofre atual.")
 
             backup_hmac_file = backup_path + ".hmac"
-            backup_key_file = backup_path + ".hmac_key"
+            recovery_file = backup_path + ".recovery"
             if not os.path.exists(backup_hmac_file):
                 raise FileNotFoundError("Assinatura HMAC do backup não encontrada.")
-
-            key_path = (
-                backup_key_file
-                if os.path.exists(backup_key_file)
-                else self.hmac_key_path
-            )
-            if not os.path.exists(key_path):
-                raise FileNotFoundError("Chave HMAC do backup não encontrada.")
-
-            with open(key_path, "rb") as f:
-                backup_key = f.read()
-            if len(backup_key) < 32:
-                raise ValueError("Chave HMAC do backup inválida ou incompleta.")
-
-            with open(backup_hmac_file, "r", encoding="utf-8") as f:
-                expected_backup_hmac = f.read().strip()
-            if len(expected_backup_hmac) != 64:
-                raise ValueError("Assinatura HMAC do backup inválida.")
-
-            with open(backup_path, "rb") as f:
-                backup_data = f.read()
-            calculated_hmac = hmac.new(
-                backup_key, backup_data, hashlib.sha256
-            ).hexdigest()
-            if not hmac.compare_digest(calculated_hmac, expected_backup_hmac):
-                self._notify(
-                    "error",
-                    "Falha de Integridade",
-                    "O arquivo de backup falhou na verificação de integridade HMAC! Restauração cancelada."
+            if not os.path.exists(recovery_file):
+                raise FileNotFoundError(
+                    "Pacote de recuperação completo não encontrado."
                 )
-                return False
 
-            staged_files = []
-            replacements = []
+            password = master_password or self.master_password or self._recovery_password()
+            if not password:
+                raise ValueError("A senha mestra original é necessária para a recuperação.")
+
+            with open(recovery_file, "r", encoding="utf-8") as file:
+                envelope = json.load(file)
+            if (
+                not isinstance(envelope, dict)
+                or envelope.get("format") != "FortiCoreRecovery"
+                or envelope.get("version") != 1
+            ):
+                raise ValueError("Formato de recuperação desconhecido.")
+
+            salt = base64.b64decode(envelope["salt"], validate=True)
+            nonce = base64.b64decode(envelope["nonce"], validate=True)
+            ciphertext = base64.b64decode(envelope["ciphertext"], validate=True)
+            key = self._derive_recovery_key(password, salt)
             try:
-                for source_path, destination_path in (
-                    (backup_path, self.db_path),
-                    (backup_hmac_file, self.db_path + ".hmac"),
+                plaintext = AESGCM(key).decrypt(
+                    nonce,
+                    ciphertext,
+                    b"FortiCore-Recovery-v1",
+                )
+            except Exception as error:
+                raise ValueError(
+                    "Senha mestra incorreta ou pacote de recuperação adulterado."
+                ) from error
+
+            package = json.loads(plaintext.decode("utf-8"))
+            if (
+                package.get("format") != "FortiCoreRecovery"
+                or package.get("version") != 1
+                or not isinstance(package.get("files"), dict)
+            ):
+                raise ValueError("Conteúdo do pacote de recuperação inválido.")
+            if "senha_mestre.txt" not in package["files"]:
+                raise ValueError("O pacote não contém o hash da senha mestra.")
+            if "authentication_security.json" not in package["files"]:
+                raise ValueError("O pacote não contém o estado de autenticação.")
+
+            with open(backup_path, "rb") as file:
+                backup_data = file.read()
+            kdbx_sha256 = hashlib.sha256(backup_data).hexdigest()
+            if not hmac.compare_digest(kdbx_sha256, envelope["kdbx_sha256"]):
+                raise ValueError("O conteúdo KDBX não corresponde ao pacote de recuperação.")
+
+            hmac_key = bytes.fromhex(package["hmac_key"])
+            if len(hmac_key) < 32:
+                raise ValueError("Chave HMAC inválida no pacote de recuperação.")
+            with open(backup_hmac_file, "r", encoding="utf-8") as file:
+                expected_hmac = file.read().strip()
+            calculated_hmac = hmac.new(hmac_key, backup_data, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(calculated_hmac, expected_hmac):
+                raise ValueError("Assinatura HMAC do backup inválida.")
+            if not hmac.compare_digest(calculated_hmac, envelope["kdbx_hmac"]):
+                raise ValueError("Assinatura HMAC não corresponde ao pacote de recuperação.")
+
+            password_hash = base64.b64decode(
+                package["files"]["senha_mestre.txt"], validate=True
+            ).decode("utf-8").strip()
+            if password_hash.startswith("$argon2"):
+                try:
+                    argon2.PasswordHasher().verify(password_hash, password)
+                except Exception as error:
+                    raise ValueError("Senha mestra original incorreta.") from error
+            else:
+                legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+                if not hmac.compare_digest(legacy_hash, password_hash.lower()):
+                    raise ValueError("Senha mestra original incorreta.")
+
+            totp_secret = package.get("totp_secret")
+            if totp_secret:
+                if not totp_code:
+                    raise ValueError("Informe o código TOTP original para concluir a recuperação.")
+                import pyotp
+                normalized_code = "".join(
+                    character for character in str(totp_code) if character.isdigit()
+                )
+                if len(normalized_code) != 6 or not pyotp.TOTP(totp_secret).verify(
+                    normalized_code, valid_window=1
                 ):
-                    with tempfile.NamedTemporaryFile(
-                        dir=self.pasta_cofre, delete=False
-                    ) as staged:
-                        staged_path = staged.name
-                    staged_files.append(staged_path)
-                    shutil.copy2(source_path, staged_path)
-                    replacements.append((staged_path, destination_path))
+                    raise ValueError("Código TOTP original inválido.")
 
-                if os.path.exists(backup_key_file):
-                    with tempfile.NamedTemporaryFile(
-                        dir=self.pasta_cofre, delete=False
-                    ) as staged:
-                        staged_path = staged.name
-                    staged_files.append(staged_path)
-                    shutil.copy2(backup_key_file, staged_path)
-                    replacements.append((staged_path, self.hmac_key_path))
+            snapshot_dir = tempfile.mkdtemp(prefix=".forticore-recovery-", dir=self.pasta_cofre)
+            replacements = []
+            destinations = [
+                self.db_path,
+                self.db_path + ".hmac",
+                os.path.join(self.pasta_cofre, "senha_mestre.txt"),
+                os.path.join(self.pasta_cofre, "senha_mestre.txt.bak"),
+                os.path.join(self.pasta_cofre, "config_cofre.txt"),
+                os.path.join(self.pasta_cofre, "authentication_security.json"),
+                os.path.join(self.pasta_cofre, "app_config.json"),
+            ]
+            snapshots = {}
+            for index, destination in enumerate(destinations):
+                snapshot = os.path.join(snapshot_dir, str(index))
+                if os.path.exists(destination):
+                    shutil.copy2(destination, snapshot)
+                    snapshots[destination] = snapshot
+                else:
+                    snapshots[destination] = None
 
-                self.close_database()
-                for staged_path, destination_path in replacements:
-                    os.replace(staged_path, destination_path)
-                    staged_files.remove(staged_path)
-            finally:
-                for staged_path in staged_files:
-                    if os.path.exists(staged_path):
-                        os.remove(staged_path)
+            staged = []
+            for source_data, destination in (
+                (backup_data, self.db_path),
+                (open(backup_hmac_file, "rb").read(), self.db_path + ".hmac"),
+            ):
+                fd, staged_path = tempfile.mkstemp(
+                    dir=self.pasta_cofre,
+                    prefix=".forticore-stage-",
+                )
+                with os.fdopen(fd, "wb") as file:
+                    file.write(source_data)
+                    file.flush()
+                    os.fsync(file.fileno())
+                staged.append((staged_path, destination))
 
-            if not self._verify_database_integrity():
-                raise OSError("A integridade do cofre restaurado não foi confirmada.")
+            for name, encoded in package["files"].items():
+                content = base64.b64decode(encoded, validate=True)
+                fd, staged_path = tempfile.mkstemp(
+                    dir=self.pasta_cofre,
+                    prefix=".forticore-stage-",
+                )
+                with os.fdopen(fd, "wb") as file:
+                    file.write(content)
+                    file.flush()
+                    os.fsync(file.fileno())
+                staged.append((staged_path, os.path.join(self.pasta_cofre, name)))
 
+            self.db = None
+            self.master_password = None
+
+            store = SecureSecretStore()
+            hmac_account = SecureSecretStore.account("database-hmac", self.pasta_cofre)
+            security_account = SecureSecretStore.account(
+                "security-state-hmac", self.pasta_cofre
+            )
+            totp_account = SecureSecretStore.account("totp-secret", self.pasta_cofre)
+            secret_accounts = [
+                (hmac_account, hmac_key.hex()),
+                (security_account, package.get("security_state_key")),
+                (totp_account, totp_secret),
+            ]
+            old_secrets = {}
+            for account, _new_secret in secret_accounts:
+                old_secrets[account] = store.get(account)
+
+            try:
+                for staged_path, destination in staged:
+                    os.replace(staged_path, destination)
+                    replacements.append(destination)
+
+                for account, new_secret in secret_accounts:
+                    if new_secret:
+                        store.set(account, new_secret)
+
+                if not self._verify_database_integrity():
+                    raise OSError("A integridade do cofre restaurado não foi confirmada.")
+
+                self.master_password = password
+                from pykeepass import PyKeePass
+                self.db = PyKeePass(self.db_path, password=password)
+            except Exception:
+                for destination in replacements:
+                    snapshot = snapshots.get(destination)
+                    if snapshot:
+                        os.replace(snapshot, destination)
+                        snapshots[destination] = None
+                    elif os.path.exists(destination):
+                        os.unlink(destination)
+                for account, old_secret in old_secrets.items():
+                    if old_secret:
+                        store.set(account, old_secret)
+                    else:
+                        store.delete(account)
+                self.db = None
+                self.master_password = None
+                raise
+
+            shutil.rmtree(snapshot_dir)
+            snapshot_dir = None
             self._notify(
-                "info", "Sucesso", "Cofre restaurado com sucesso a partir do backup!"
+                "info", "Sucesso", "Cofre, senha mestra e segundo fator restaurados com sucesso."
             )
             return True
 
-        except Exception as e:
-            self._notify("error", "Erro", f"Erro ao restaurar backup: {str(e)}")
+        except Exception as error:
+            self._notify("error", "Erro", f"Erro ao restaurar backup: {error}")
             return False
+        finally:
+            if snapshot_dir and os.path.isdir(snapshot_dir):
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
 
     def change_master_password(self, new_password: str) -> bool:
         """Altera a senha mestra do cofre"""
@@ -1224,9 +1518,6 @@ class KeePassManager:
                         "Falha ao bloquear cofre",
                         "Não foi possível confirmar o salvamento final do cofre.",
                     )
-
-                # Aguardar um pouco para garantir que tudo foi salvo
-                time.sleep(0.2)
 
             except Exception as e:
                 print(f"Erro ao salvar antes de fechar: {e}")

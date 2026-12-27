@@ -6,6 +6,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pyotp
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -619,5 +620,227 @@ def test_all_pages_tutorial_targets_resolve_without_broken_refs(qapp, tmp_path):
         qapp.processEvents()
 
     win.close()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_tutorial_dismissal_profile_with_large_synthetic_vault(qapp, tmp_path):
+    class _LockedVault:
+        pasta_cofre = str(tmp_path)
+        db_path = str(tmp_path / "forticore.kdbx")
+        db = None
+
+        def is_database_locked(self):
+            return True
+
+        def database_exists(self):
+            return False
+
+        def get_all_entries(self):
+            return []
+
+        def search_entries(self, _query):
+            return []
+
+        def close_database(self):
+            return True
+
+    class _Authentication:
+        session_active = False
+
+        def close_session(self):
+            return None
+
+        def password_hash_status(self):
+            return "missing"
+
+        def totp_status(self):
+            return "missing"
+
+    km, auth = _LockedVault(), _Authentication()
+    cfg = _MemoryConfig({"interactive_tutorials_enabled": False})
+    TutorialManager._instance = None
+    win = MainWindow(
+        config_manager=cfg,
+        keepass_manager=km,
+        authentication_service=auth,
+    )
+    win.show()
+    qapp.processEvents()
+
+    class _LargeVault:
+        def __init__(self):
+            self.get_all_entries_calls = 0
+
+        def is_database_locked(self):
+            return False
+
+        def get_all_entries(self):
+            self.get_all_entries_calls += 1
+            return [
+                {
+                    "id": index,
+                    "title": f"synthetic-{index}",
+                    "username": "synthetic@example.invalid",
+                    "modified": "",
+                    "custom_properties": {"entry_type": "login"},
+                }
+                for index in range(6000)
+            ]
+
+        def search_entries(self, _query):
+            return self.get_all_entries()
+
+    large_vault = _LargeVault()
+    win.vault_page._real_manager = large_vault
+    win.vault_page._all_entries = large_vault.get_all_entries()
+    close_times_ms = []
+    for _ in range(10):
+        win._launch_page_tutorial("vault", force=True)
+        qapp.processEvents()
+        overlay = win._active_tutorial_overlay
+        assert overlay is not None
+
+        started = time.perf_counter()
+        overlay.card.close_button.click()
+        close_times_ms.append((time.perf_counter() - started) * 1000)
+        assert win._active_tutorial_overlay is None
+        assert win.vault_page._entry_render_timer.isActive()
+        assert win.vault_page.table.rowCount() < 6000
+        assert large_vault.get_all_entries_calls == 1
+        assert close_times_ms[-1] < 250
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not win.vault_page.findChildren(TutorialOverlay)
+
+    while win.vault_page._entry_render_timer.isActive():
+        qapp.processEvents()
+    assert win.vault_page.table.rowCount() == 6000
+    median_close_ms = sorted(close_times_ms)[len(close_times_ms) // 2]
+    print(f"tutorial cancellation median: {median_close_ms:.1f} ms")
+
+    win.start_vault_tutorial()
+    qapp.processEvents()
+    overlay = win._active_tutorial_overlay
+    assert overlay is not None
+    overlay.card.close_button.click()
+    assert win.vault_page._entry_render_timer.isActive()
+    win.show_page(1, auto_tutorial=False)
+    assert not win.vault_page._entry_render_timer.isActive()
+    win.close()
+    assert not win.vault_page._entry_render_timer.isActive()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_application_close_latency_profile_during_tutorial(qapp, tmp_path):
+    class _LockedVault:
+        pasta_cofre = str(tmp_path)
+        db_path = str(tmp_path / "forticore.kdbx")
+        db = None
+
+        def is_database_locked(self):
+            return True
+
+        def database_exists(self):
+            return False
+
+        def get_all_entries(self):
+            return []
+
+        def search_entries(self, _query):
+            return []
+
+        def close_database(self):
+            return True
+
+    class _Authentication:
+        session_active = False
+
+        def close_session(self):
+            return None
+
+        def password_hash_status(self):
+            return "missing"
+
+        def totp_status(self):
+            return "missing"
+
+    km, auth = _LockedVault(), _Authentication()
+    cfg = _MemoryConfig({"interactive_tutorials_enabled": False})
+    TutorialManager._instance = None
+    win = MainWindow(
+        config_manager=cfg,
+        keepass_manager=km,
+        authentication_service=auth,
+    )
+    win.show()
+    qapp.processEvents()
+    win.start_vault_tutorial()
+    qapp.processEvents()
+    overlay = win._active_tutorial_overlay
+    assert overlay is not None
+
+    started = time.perf_counter()
+    win.close()
+    close_ms = (time.perf_counter() - started) * 1000
+    print(f"application close during tutorial: {close_ms:.1f} ms")
+    assert win._active_tutorial_overlay is None
+    assert not win.vault_page._entry_render_timer.isActive()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_unlocked_vault_save_latency_when_closing_tutorial(qapp, tmp_path, monkeypatch):
+    from core import keepass_manager as keepass_module
+    from utils.secure_secret_store import SecureSecretStore
+
+    sleep_calls = []
+    original_sleep = keepass_module.time.sleep
+
+    def record_sleep(seconds):
+        sleep_calls.append(seconds)
+        original_sleep(seconds)
+
+    monkeypatch.setattr(keepass_module.time, "sleep", record_sleep)
+    secure_values = {}
+    monkeypatch.setattr(
+        SecureSecretStore,
+        "get",
+        lambda _store, account: secure_values.get(account),
+    )
+    monkeypatch.setattr(
+        SecureSecretStore,
+        "set",
+        lambda _store, account, secret: secure_values.__setitem__(account, secret),
+    )
+    monkeypatch.setattr(
+        SecureSecretStore,
+        "delete",
+        lambda _store, account: secure_values.pop(account, None),
+    )
+
+    km, auth = _make_real_services(tmp_path)
+    assert km.open_database()
+    cfg = _MemoryConfig({"interactive_tutorials_enabled": False})
+    TutorialManager._instance = None
+    win = MainWindow(
+        config_manager=cfg,
+        keepass_manager=km,
+        authentication_service=auth,
+    )
+    win.show()
+    qapp.processEvents()
+    win.start_vault_tutorial()
+    qapp.processEvents()
+
+    sleep_calls.clear()
+    started = time.perf_counter()
+    win.close()
+    close_ms = (time.perf_counter() - started) * 1000
+    print(f"unlocked vault close during tutorial: {close_ms:.1f} ms")
+    print(f"KeepassManager sleeps on close: {sleep_calls}")
+    assert km.is_database_locked()
+    assert sleep_calls == []
+    assert km._verify_database_integrity()
     win.deleteLater()
     qapp.processEvents()

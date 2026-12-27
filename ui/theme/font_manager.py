@@ -3,9 +3,10 @@
 from pathlib import Path
 
 from PySide6.QtGui import QFont, QFontDatabase
+from utils.resources import application_root
 
 
-FONT_DIRECTORY = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+FONT_DIRECTORY = application_root() / "ui" / "assets" / "fonts"
 
 
 class FontManager:

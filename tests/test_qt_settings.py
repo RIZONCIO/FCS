@@ -271,20 +271,39 @@ def test_qt_sound_is_asynchronous_volume_aware_and_can_be_disabled(tmp_path):
 def test_qt_splash_shows_required_motto_and_never_unlocks_cofre(
     application, tmp_path
 ):
+    secrets = {}
+
+    class _MemorySecretStore:
+        @staticmethod
+        def account(namespace, vault_directory):
+            return f"{namespace}:{vault_directory}"
+
+        def get(self, account):
+            return secrets.get(account)
+
+        def set(self, account, secret):
+            secrets[account] = secret
+
+        def delete(self, account):
+            secrets.pop(account, None)
+
     with patch("utils.config_manager.get_pasta_cofre", return_value=str(tmp_path)):
         ConfigManager._instance = None
         config = ConfigManager.get_instance()
     with patch("core.keepass_manager.get_pasta_cofre", return_value=str(tmp_path)):
         manager = KeePassManager(config_manager=config)
-    authentication = AuthenticationService(str(tmp_path))
-
-    splash = QtStartupSplash(config, manager, authentication)
-    assert any(
-        label.text() == "Sua vida digital, sob sua proteção."
-        for label in splash.findChildren(QLabel)
-    )
-    splash.exec()
-    splash.wait_for_checks()
+    with (
+        patch("core.security_state.SecureSecretStore", _MemorySecretStore),
+        patch("core.authentication_service.SecureSecretStore", _MemorySecretStore),
+    ):
+        authentication = AuthenticationService(str(tmp_path))
+        splash = QtStartupSplash(config, manager, authentication)
+        assert any(
+            label.text() == "Sua vida digital, sob sua proteção."
+            for label in splash.findChildren(QLabel)
+        )
+        splash.exec()
+        splash.wait_for_checks()
 
     assert manager.is_database_locked()
     assert any("HMAC-SHA256: disponível" in result for result in splash.results)

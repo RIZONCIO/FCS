@@ -12,9 +12,10 @@ TEST_EMAIL = "account@integration-tests.example"
 class FakeResponse:
     status = 200
 
-    def __init__(self, payload, headers=None):
+    def __init__(self, payload, headers=None, final_url=None):
         self._body = json.dumps(payload).encode("utf-8")
         self.headers = headers or {}
+        self._final_url = final_url
 
     def __enter__(self):
         return self
@@ -24,6 +25,13 @@ class FakeResponse:
 
     def read(self, _limit):
         return self._body
+
+    def geturl(self):
+        return getattr(
+            self,
+            "_final_url",
+            "https://api.xposedornot.com/v1/check-email/test",
+        ) or "https://api.xposedornot.com/v1/check-email/test"
 
 
 class RawResponse(FakeResponse):
@@ -83,3 +91,28 @@ def test_invalid_response_timeout_and_connection_are_safe():
     with pytest.raises(XonError) as error:
         offline.check_email(TEST_EMAIL)
     assert error.value.code == "network_error"
+
+
+def test_redirect_and_non_official_destination_are_rejected():
+    redirect = XposedOrNotClient(
+        opener=lambda *_args, **_kwargs: FakeResponse(
+            {"breaches": []},
+            final_url="https://example.test/collected",
+        )
+    )
+    with pytest.raises(XonError) as error:
+        redirect.check_email(TEST_EMAIL)
+    assert error.value.code == "unsafe_redirect"
+
+
+def test_response_larger_than_limit_is_rejected():
+    class LargeResponse(FakeResponse):
+        def read(self, limit):
+            return b" " * (limit)
+
+    oversized = XposedOrNotClient(
+        opener=lambda *_args, **_kwargs: LargeResponse({"breaches": []})
+    )
+    with pytest.raises(XonError) as error:
+        oversized.check_email(TEST_EMAIL)
+    assert error.value.code == "invalid_response"

@@ -1,92 +1,83 @@
-import os
+import sys
+
 import pyotp
 import pytest
-from unittest.mock import patch, MagicMock
-import assets.autenticacao_2fa as auth_2fa
+from urllib.parse import parse_qs, unquote, urlparse
+
+from core.authentication_service import verify_totp_code
+from ui.qt.vault_page import build_totp_provisioning_uri
+
+
+class MemoryKeyring:
+    priority = 10
+    values = {}
+
+    @classmethod
+    def get_keyring(cls):
+        return cls
+
+    @classmethod
+    def set_password(cls, service, account, secret):
+        cls.values[(service, account)] = secret
+
+    @classmethod
+    def get_password(cls, service, account):
+        return cls.values.get((service, account))
+
+    @classmethod
+    def delete_password(cls, service, account):
+        cls.values.pop((service, account), None)
 
 
 @pytest.fixture
-def temp_auth_dir(tmp_path):
-    vault_dir = tmp_path / "temp_auth_cofre"
-    vault_dir.mkdir()
-    return str(vault_dir)
+def memory_keyring(monkeypatch):
+    MemoryKeyring.values = {}
+    monkeypatch.setitem(sys.modules, "keyring", MemoryKeyring)
 
 
-def test_totp_secret_persistence_with_newlines(temp_auth_dir):
-    """Testa que chave com quebras de linha ou espaços (\r\n, \n) é lida e validada sem erro de Base32."""
+def test_totp_code_sanitization_and_verification(memory_keyring):
     secret = pyotp.random_base32()
-    secret_file = os.path.join(temp_auth_dir, "chave_2fa.txt")
-    
-    # Escrever chave com \r\n e espaços
-    with open(secret_file, "w", encoding="utf-8") as f:
-        f.write(f"  {secret}  \r\n")
-
-    with patch("assets.autenticacao_2fa.pasta_cofre", temp_auth_dir), \
-         patch("assets.autenticacao_2fa.ARQUIVO_CHAVE", secret_file), \
-         patch("assets.autenticacao_2fa.is_primeira_configuracao", return_value=False):
-        
-        obtained = auth_2fa.gerar_ou_obter_chave()
-        assert obtained == secret
-
-        # Testar que pyotp consegue gerar e verificar com a chave limpa
-        totp = pyotp.TOTP(obtained)
-        code = totp.now()
-        assert totp.verify(code) is True
+    code = pyotp.TOTP(secret).now()
+    formatted = f" {code[:3]} {code[3:]} "
+    assert verify_totp_code(secret, formatted) is True
+    assert verify_totp_code(secret, "000000") is False
 
 
-def test_missing_totp_key_on_configured_vault(temp_auth_dir):
-    """Testa que chave ausente em cofre já configurado não é regenerada aleatoriamente em silêncio."""
-    secret_file = os.path.join(temp_auth_dir, "chave_2fa.txt")
+def test_totp_secret_is_not_written_to_plaintext_file(monkeypatch, tmp_path, memory_keyring):
+    from core.authentication_service import get_or_create_totp_secret
 
-    with patch("assets.autenticacao_2fa.pasta_cofre", temp_auth_dir), \
-         patch("assets.autenticacao_2fa.ARQUIVO_CHAVE", secret_file), \
-         patch("assets.autenticacao_2fa.is_primeira_configuracao", return_value=False):
-        
-        with pytest.raises(FileNotFoundError):
-            auth_2fa.gerar_ou_obter_chave()
-        assert not os.path.exists(secret_file)
+    secret_path = tmp_path / "chave_2fa.txt"
+    secret = get_or_create_totp_secret(str(secret_path), lambda: True)
+    assert len(secret) >= 32
+    assert not secret_path.exists()
 
 
-def test_corrupted_totp_key_on_configured_vault(temp_auth_dir):
-    """Testa que chave com caracteres não-base32 em cofre configurado é detectada e tratada."""
-    secret_file = os.path.join(temp_auth_dir, "chave_2fa.txt")
-    with open(secret_file, "w", encoding="utf-8") as f:
-        f.write("INVALID!BASE32!SECRET!890")
-
-    with patch("assets.autenticacao_2fa.pasta_cofre", temp_auth_dir), \
-         patch("assets.autenticacao_2fa.ARQUIVO_CHAVE", secret_file), \
-         patch("assets.autenticacao_2fa.is_primeira_configuracao", return_value=False):
-        
-        with pytest.raises(ValueError):
-            auth_2fa.gerar_ou_obter_chave()
-
-
-def test_totp_code_sanitization_and_verification():
-    """Testa que códigos com espaços (ex: '123 456') são sanitizados e validados."""
+@pytest.mark.parametrize(
+    "account_name",
+    [
+        "Cofre Pessoal",
+        "Lucas Minhas Senhas",
+        "Cofre Familiar",
+        "José & Maria - Arquivos",
+        "Dados 2026! @ Casa",
+    ],
+)
+def test_totp_uri_uses_fixed_issuer_and_custom_account(account_name):
     secret = pyotp.random_base32()
-    totp = pyotp.TOTP(secret)
-    valid_code = totp.now()
-    formatted_code = f" {valid_code[:3]} {valid_code[3:]} "
+    uri = build_totp_provisioning_uri(secret, account_name)
+    parsed = urlparse(uri)
 
-    # Sanitização manual de entrada
-    codigo_limpo = "".join(c for c in formatted_code if c.isdigit())
-    assert codigo_limpo == valid_code
-    assert totp.verify(codigo_limpo, valid_window=1) is True
-
-    # Código inválido é rejeitado
-    assert totp.verify("000000", valid_window=1) is False
+    assert parsed.scheme == "otpauth"
+    assert parsed.netloc == "totp"
+    assert unquote(parsed.path.lstrip("/")) == f"FortiCore Sentinel:{account_name}"
+    assert parse_qs(parsed.query)["issuer"] == ["FortiCore Sentinel"]
+    assert parse_qs(parsed.query)["secret"] == [secret]
 
 
-def test_session_management():
-    """Testa o ciclo de vida das variáveis de sessão (SESSAO_ATIVA) e encerrar_sessao()."""
-    auth_2fa.encerrar_sessao()
-    assert auth_2fa.SESSAO_ATIVA is False
+def test_totp_uri_uses_safe_default_and_does_not_reuse_issuer_as_account():
+    secret = pyotp.random_base32()
+    uri = build_totp_provisioning_uri(secret, "")
 
-    # Simular sessão autenticada
-    auth_2fa.SESSAO_ATIVA = True
-    assert auth_2fa.verificar_2fa_gui() is True
-    assert auth_2fa.verificar_apenas_2fa() is True
-
-    # Encerrar sessão (ao trancar cofre)
-    auth_2fa.encerrar_sessao()
-    assert auth_2fa.SESSAO_ATIVA is False
+    parsed = urlparse(uri)
+    assert unquote(parsed.path.lstrip("/")) == "FortiCore Sentinel:Cofre Pessoal"
+    assert parse_qs(parsed.query)["issuer"] == ["FortiCore Sentinel"]

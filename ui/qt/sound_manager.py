@@ -1,4 +1,4 @@
-"""Asynchronous, volume-aware WAV playback for the Qt pilot with safe object lifecycle."""
+"""Asynchronous, volume-aware WAV playback for the Qt pilot with safe object lifecycle. s"""
 
 from collections import defaultdict
 from PySide6.QtCore import QObject, QUrl, Signal
@@ -7,8 +7,10 @@ from PySide6.QtMultimedia import QSoundEffect
 try:
     from shiboken6 import isValid
 except ImportError:
+
     def isValid(obj):
         return True
+
 
 from utils.sound_manager import SoundManager
 
@@ -149,7 +151,9 @@ class QtSoundManager(QObject):
                 effect.stop()
 
         if effect is None:
-            self._last_error = f"Falha ao reproduzir '{event}': nenhum efeito disponível"
+            self._last_error = (
+                f"Falha ao reproduzir '{event}': nenhum efeito disponível"
+            )
             return False
 
         try:
@@ -172,7 +176,9 @@ class QtSoundManager(QObject):
                 else getattr(effect, "status", None)
             )
             if status == QSoundEffect.Status.Error:
-                self._last_error = "O dispositivo de áudio não conseguiu carregar o WAV."
+                self._last_error = (
+                    "O dispositivo de áudio não conseguiu carregar o WAV."
+                )
                 self.playback_error.emit(self._last_error)
                 self._cleanup_effect(effect)
                 return False
@@ -193,7 +199,9 @@ class QtSoundManager(QObject):
         )
         if status == QSoundEffect.Status.Error:
             if effect in self._active_effects:
-                self._last_error = "O dispositivo de áudio não conseguiu carregar o WAV."
+                self._last_error = (
+                    "O dispositivo de áudio não conseguiu carregar o WAV."
+                )
                 self.playback_error.emit(self._last_error)
             self._cleanup_effect(effect)
             return

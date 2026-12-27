@@ -45,6 +45,9 @@ secrets.json
 /cofre/.hmac_key
 /cofre/*.hmac_key
 /cofre/chave_2fa.txt
+/cofre/.authentication_security.key
+/cofre/.authentication_security*
+/cofre/*.hmac
 /cofre/senha_mestre.txt*
 /cofre/config_cofre.txt
 /cofre/app_config.json
@@ -75,3 +78,25 @@ Thumbs.db
 Desktop.ini
 .idea/workspace.xml
 .vscode/*.log
+
+# FortiCore user data and recovery material (never commit, wherever stored)
+/cofre/
+/Cofre/
+.hmac_key
+*.hmac
+authentication_security.json
+.authentication_security.key
+chave_2fa.txt
+senha_mestre.txt
+config_cofre.txt
+app_config.json
+theme_config.txt
+cofre_status.json
+qrcode_ja_mostrado.flag
+*.recovery
+*.json.enc
+environment_reports/
+.migration-backup/
+migration.json
+startup-performance.json
+FortiCoreSentinel.lock

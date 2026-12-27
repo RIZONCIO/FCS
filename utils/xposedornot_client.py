@@ -16,6 +16,18 @@ from typing import Any, Callable
 XON_API_BASE = "https://api.xposedornot.com"
 XON_USER_AGENT = "FortiCore Sentinel/1.0 Beta"
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_MAX_RESPONSE_BYTES = 2_000_000
+
+
+class _RejectRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Redirecionamento externo recusado",
+            headers,
+            fp,
+        )
 
 
 class XonError(Exception):
@@ -32,7 +44,15 @@ class XonBreachResult:
 
 class XposedOrNotClient:
     def __init__(self, opener: Callable[..., Any] | None = None, timeout: float = 15):
-        self._opener = opener or urllib.request.urlopen
+        if opener is not None:
+            self._opener = opener
+            self._uses_default_opener = False
+        else:
+            self._opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+                _RejectRedirectHandler(),
+            ).open
+            self._uses_default_opener = True
         self.timeout = timeout
         self._last_retry_after = None
 
@@ -55,13 +75,32 @@ class XposedOrNotClient:
             },
         )
         try:
-            with self._opener(
-                request,
-                timeout=self.timeout,
-                context=ssl.create_default_context(),
-            ) as response:
+            opener_kwargs = {"timeout": self.timeout}
+            if not self._uses_default_opener:
+                opener_kwargs["context"] = ssl.create_default_context()
+            with self._opener(request, **opener_kwargs) as response:
                 status = response.status
-                body = response.read(2_000_000)
+                final_url = (
+                    response.geturl()
+                    if hasattr(response, "geturl")
+                    else request.full_url
+                )
+                parsed_final = urllib.parse.urlsplit(str(final_url))
+                if (
+                    parsed_final.scheme.lower() != "https"
+                    or parsed_final.hostname.lower() != "api.xposedornot.com"
+                    or parsed_final.port not in (None, 443)
+                ):
+                    raise XonError(
+                        "unsafe_redirect",
+                        "O XposedOrNot tentou redirecionar a consulta para um destino recusado.",
+                    )
+                body = response.read(_MAX_RESPONSE_BYTES + 1)
+                if len(body) > _MAX_RESPONSE_BYTES:
+                    raise XonError(
+                        "invalid_response",
+                        "O XposedOrNot excedeu o limite permitido de resposta.",
+                    )
                 retry_after = response.headers.get("Retry-After")
         except urllib.error.HTTPError as error:
             status = error.code

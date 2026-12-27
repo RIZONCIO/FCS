@@ -24,7 +24,9 @@ class PageDemoAdapter(Protocol):
     def prepare_step(self, page_widget: QWidget, step: TutorialStep) -> None:
         ...
 
-    def deactivate(self, page_widget: QWidget) -> None:
+    def deactivate(
+        self, page_widget: QWidget, restore_page: bool = True, defer_render: bool = False
+    ) -> None:
         ...
 
 
@@ -47,10 +49,14 @@ class VaultDemoAdapter:
         ):
             page_widget.ensure_demo_entry_selected()
 
-    def deactivate(self, page_widget: QWidget) -> None:
+    def deactivate(
+        self, page_widget: QWidget, restore_page: bool = True, defer_render: bool = False
+    ) -> None:
         try:
-            if hasattr(page_widget, "exit_demo_mode"):
-                page_widget.exit_demo_mode()
+            if restore_page and hasattr(page_widget, "exit_demo_mode"):
+                page_widget.exit_demo_mode(defer_render=defer_render)
+            elif hasattr(page_widget, "exit_demo_mode"):
+                page_widget.exit_demo_mode(refresh=False)
         finally:
             if self._demo_manager is not None:
                 self._demo_manager.discard()
@@ -110,7 +116,12 @@ class DemoEnvironmentManager:
         if self._active_adapter is not None and self._active_page_widget is not None:
             self._active_adapter.prepare_step(self._active_page_widget, step)
 
-    def deactivate(self, page_key: Optional[str] = None) -> None:
+    def deactivate(
+        self,
+        page_key: Optional[str] = None,
+        restore_page: bool = True,
+        defer_render: bool = False,
+    ) -> None:
         """Discards active demo data and restores the real page interface."""
         if self._active_adapter is None:
             return
@@ -123,4 +134,6 @@ class DemoEnvironmentManager:
         self._active_page_widget = None
         self._active_page_key = None
         if widget is not None:
-            adapter.deactivate(widget)
+            adapter.deactivate(
+                widget, restore_page=restore_page, defer_render=defer_render
+            )

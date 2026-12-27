@@ -31,8 +31,6 @@ def run_powershell(
         executable,
         "-NoProfile",
         "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
         "-EncodedCommand",
         __import__("base64").b64encode(
             ("$ErrorActionPreference='Stop'; " + script).encode("utf-16le")

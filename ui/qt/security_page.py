@@ -26,13 +26,10 @@ from ui.assets.icons import phosphor_icon
 from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton
 from utils.hibp_client import (
-    HIBP_API_KEY_PATTERN,
     CredentialStoreUnavailable,
     HibpBreachResult,
-    HibpClient,
     HibpCredentialStore,
     HibpError,
-    HibpSubscription,
 )
 from utils.xposedornot_client import (
     XonBreachResult,

@@ -1,10 +1,10 @@
 """Single-window Qt Widgets migration pilot."""
 
-from pathlib import Path
+import logging
 import sys
 
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QLockFile, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -41,6 +41,8 @@ from utils.translations import tr, translate_text, translate_widget_tree
 from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton, StatusIndicator
 from utils.config_manager import ConfigManager
+from utils.caminhos import get_personal_data_root
+from utils.startup_metrics import startup_metrics
 
 
 PAGE_DEFINITIONS = (
@@ -142,12 +144,15 @@ class MainWindow(QMainWindow):
             self.config_manager.get("qt_window_width", 1320),
             self.config_manager.get("qt_window_height", 820),
         )
-        self._build_ui()
+        with startup_metrics.measure("main_window_ui_build"):
+            self._build_ui()
         application = QApplication.instance()
         if application is not None:
             application.installEventFilter(self)
-        self.apply_runtime_preferences()
-        self.apply_language()
+        with startup_metrics.measure("main_window_runtime_preferences"):
+            self.apply_runtime_preferences()
+        with startup_metrics.measure("main_window_language"):
+            self.apply_language()
         QTimer.singleShot(500, self._prompt_environment_inspector)
 
     def _build_ui(self):
@@ -204,49 +209,56 @@ class MainWindow(QMainWindow):
         root.addWidget(self.navigation)
 
         self.pages = QStackedWidget()
-        self.vault_page = VaultPage(
-            self.keepass_manager,
-            self.authentication,
-            self.unlock_vault,
-            self.lock_vault,
-            self.copy_sensitive,
-            self.notify_action,
-        )
+        with startup_metrics.measure("page_vault_construction"):
+            self.vault_page = VaultPage(
+                self.keepass_manager,
+                self.authentication,
+                self.unlock_vault,
+                self.lock_vault,
+                self.copy_sensitive,
+                self.notify_action,
+            )
         self.pages.addWidget(self.vault_page)
-        self.image_gallery_page = ImageGalleryPage(
-            self.keepass_manager,
-            self.notify_action,
-        )
+        with startup_metrics.measure("page_images_construction"):
+            self.image_gallery_page = ImageGalleryPage(
+                self.keepass_manager,
+                self.notify_action,
+            )
         self.pages.addWidget(self.image_gallery_page)
-        self.password_page = PasswordGeneratorPage(
-            self.config_manager,
-            self.notify_action,
-            keepass_manager=self.keepass_manager,
-            copy_sensitive=self.copy_sensitive,
-        )
+        with startup_metrics.measure("page_password_construction"):
+            self.password_page = PasswordGeneratorPage(
+                self.config_manager,
+                self.notify_action,
+                keepass_manager=self.keepass_manager,
+                copy_sensitive=self.copy_sensitive,
+            )
         self.pages.addWidget(self.password_page)
-        self.phone_catalog_page = PhoneCatalogPage(
-            self.keepass_manager,
-            self.copy_sensitive,
-            self.notify_action,
-        )
+        with startup_metrics.measure("page_contacts_construction"):
+            self.phone_catalog_page = PhoneCatalogPage(
+                self.keepass_manager,
+                self.copy_sensitive,
+                self.notify_action,
+            )
         self.pages.addWidget(self.phone_catalog_page)
-        self.security_page = SecurityPage(
-            self.keepass_manager,
-            self.authentication,
-            self.lock_vault,
-        )
+        with startup_metrics.measure("page_security_construction"):
+            self.security_page = SecurityPage(
+                self.keepass_manager,
+                self.authentication,
+                self.lock_vault,
+            )
         self.pages.addWidget(self.security_page)
-        self.settings_page = SettingsPage(
-            self.config_manager,
-            self.theme_manager,
-            QApplication.instance(),
-            self,
-            self.sound_manager,
-            self._notify,
-        )
+        with startup_metrics.measure("page_settings_construction"):
+            self.settings_page = SettingsPage(
+                self.config_manager,
+                self.theme_manager,
+                QApplication.instance(),
+                self,
+                self.sound_manager,
+                self._notify,
+            )
         self.pages.addWidget(self.settings_page)
-        self.pages.addWidget(AboutPage())
+        with startup_metrics.measure("page_about_construction"):
+            self.pages.addWidget(AboutPage())
         root.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
@@ -276,7 +288,9 @@ class MainWindow(QMainWindow):
 
     def show_page(self, index: int, auto_tutorial: bool = True):
         page_key = PAGE_DEFINITIONS[index][0]
-        self._close_active_tutorial()
+        self._close_active_tutorial(restore_page=False)
+        if self.pages.currentIndex() == 0 and index != 0:
+            self.vault_page.cancel_pending_entry_render()
         if (
             self.pages.currentIndex() == 0
             and page_key != "vault"
@@ -305,24 +319,18 @@ class MainWindow(QMainWindow):
         if page_key:
             self._launch_page_tutorial(page_key)
 
-    def _close_active_tutorial(self):
+    def _close_active_tutorial(self, restore_page=True):
         self._tutorial_launch_timer.stop()
         self._pending_tutorial_page = None
         overlay = self._active_tutorial_overlay
         self._active_tutorial_overlay = None
         if overlay is not None:
-            try:
-                overlay.close_without_recording()
-            except Exception:
-                try:
-                    overlay.deleteLater()
-                except Exception:
-                    pass
-        self.demo_environment.deactivate()
+            overlay.close_without_recording()
+        self.demo_environment.deactivate(restore_page=restore_page)
 
     def _on_tutorial_finished(self, page_key: str):
         self._active_tutorial_overlay = None
-        self.demo_environment.deactivate(page_key)
+        self.demo_environment.deactivate(page_key, defer_render=True)
         self._refresh_vault_indicator()
 
     def _launch_page_tutorial(self, page_key: str, force: bool = False):
@@ -340,7 +348,7 @@ class MainWindow(QMainWindow):
         if not steps:
             return
 
-        self._close_active_tutorial()
+        self._close_active_tutorial(restore_page=False)
         self.demo_environment.activate(page_key, current_page)
 
         overlay = TutorialOverlay(
@@ -476,7 +484,7 @@ class MainWindow(QMainWindow):
         self.phone_catalog_page.clear_sensitive_data()
         self.image_gallery_page.clear_sensitive_data()
         self.password_page.clear_sensitive_data()
-        self._close_active_tutorial()
+        self._close_active_tutorial(restore_page=False)
         self.keepass_manager.close_database()
         self.vault_page.refresh()
         self.password_page.refresh_state()
@@ -517,13 +525,13 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(value)
         self._owned_clipboard_text = value
         self._clipboard_timer.stop()
-        timeout = self.config_manager.get("auto_clear_clipboard_seconds", 30)
-        if timeout:
-            self._clipboard_timer.start(timeout * 1000)
+        configured = self.config_manager.get("auto_clear_clipboard_seconds", 30)
+        timeout = configured if configured in (15, 30, 60) else 15
+        self._clipboard_timer.start(timeout * 1000)
         clipboard_status = (
             "limpeza temporizada ativa"
-            if timeout
-            else "limpeza automática desativada nas configurações"
+            if configured in (15, 30, 60)
+            else "limpeza automática segura aplicada por proteção mínima"
         )
         self.statusBar().showMessage(f"Informação copiada; {clipboard_status}.")
 
@@ -558,7 +566,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.password_page.clear_sensitive_data()
-        self._close_active_tutorial()
+        self._close_active_tutorial(restore_page=False)
         self._inactivity_timer.stop()
         self._clipboard_timer.stop()
         self._clear_owned_clipboard()
@@ -631,30 +639,168 @@ def create_application(argv=None):
     return application
 
 
+def _acquire_single_instance_lock():
+    lock_path = get_personal_data_root() / "FortiCoreSentinel.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(lock_path))
+    if lock.tryLock(0):
+        return lock
+    if lock.error() == QLockFile.LockError.LockFailedError:
+        return None
+    raise OSError("Não foi possível adquirir o bloqueio de instância única.")
+
+
+def _windows_error_code(error):
+    seen = set()
+    current_error = error
+    while current_error is not None and id(current_error) not in seen:
+        seen.add(id(current_error))
+        code = getattr(current_error, "winerror", None)
+        if type(code) is int:
+            return code
+        current_error = current_error.__cause__
+    return None
+
+
 def run_qt_pilot(argv=None) -> int:
-    application = create_application(argv)
-    config_manager = ConfigManager.get_instance()
-    theme_manager = QtThemeManager(config_manager)
-    theme_manager.apply(application, theme_manager.current_style(), persist=False)
-    keepass_manager = KeePassManager(config_manager=config_manager)
-    authentication = AuthenticationService(keepass_manager.pasta_cofre)
-    splash = QtStartupSplash(config_manager, keepass_manager, authentication)
-    splash.exec()
-    splash.wait_for_checks()
-    window = MainWindow(
-        config_manager=config_manager,
-        theme_manager=theme_manager,
-        keepass_manager=keepass_manager,
-        authentication_service=authentication,
-    )
-    if splash.failures:
-        window.statusBar().showMessage(
-            f"Inicialização concluída com {len(splash.failures)} alerta(s); "
-            "consulte Segurança antes de desbloquear o cofre.",
-            10000,
+    application = None
+    instance_lock = None
+    startup_metrics.start_slow_startup_watchdog()
+    try:
+        with startup_metrics.measure("qt_application"):
+            application = create_application(argv)
+        application.setQuitOnLastWindowClosed(False)
+        instance_lock = _acquire_single_instance_lock()
+        if instance_lock is None:
+            QMessageBox.information(
+                None,
+                "FortiCore Sentinel já está aberto",
+                "Já existe uma instância do FortiCore Sentinel em execução. "
+                "Restaure a janela pela barra de tarefas.",
+            )
+            return 0
+        with startup_metrics.measure("configuration_load"):
+            config_manager = ConfigManager.get_instance()
+        with startup_metrics.measure("theme_setup"):
+            theme_manager = QtThemeManager(config_manager)
+            theme_manager.apply(
+                application, theme_manager.current_style(), persist=False
+            )
+        with startup_metrics.measure("vault_manager_setup"):
+            keepass_manager = KeePassManager(config_manager=config_manager)
+        with startup_metrics.measure("authentication_setup"):
+            authentication = AuthenticationService(keepass_manager.pasta_cofre)
+        with startup_metrics.measure("essential_security_checks_and_splash"):
+            splash = QtStartupSplash(config_manager, keepass_manager, authentication)
+            splash.exec()
+            splash.wait_for_checks()
+        with startup_metrics.measure("main_window_construction"):
+            window = MainWindow(
+                config_manager=config_manager,
+                theme_manager=theme_manager,
+                keepass_manager=keepass_manager,
+                authentication_service=authentication,
+            )
+        if splash.failures:
+            window.statusBar().showMessage(
+                f"Inicialização concluída com {len(splash.failures)} alerta(s); "
+                "consulte Segurança antes de desbloquear o cofre.",
+                10000,
+            )
+        if config_manager.get("start_minimized", False):
+            window.showMinimized()
+            startup_metrics.set_window_state("minimized_taskbar")
+        else:
+            window.showNormal()
+            window.raise_()
+            window.activateWindow()
+            startup_metrics.set_window_state(
+                "visible"
+                if window.isVisible() and not window.isMinimized()
+                else "not_visible"
+            )
+        if not window.isVisible():
+            raise RuntimeError("The main window did not become visible.")
+        application.setQuitOnLastWindowClosed(True)
+        startup_metrics.mark("main_window_shown")
+        startup_metrics.cancel_slow_startup_watchdog()
+
+        def record_responsive_event_loop():
+            startup_metrics.mark("event_loop_responsive")
+            startup_metrics.set_event_loop_state("responsive")
+            try:
+                startup_metrics.flush(diagnostic="event_loop_responsive")
+            except OSError as error:
+                logging.getLogger(__name__).error(
+                    "Could not persist startup diagnostics (exception=%s).",
+                    type(error).__name__,
+                )
+
+        QTimer.singleShot(100, record_responsive_event_loop)
+        startup_metrics.set_event_loop_state("entering")
+        result = application.exec()
+        startup_metrics.set_event_loop_state("exited")
+        startup_metrics.set_window_state("closed")
+        try:
+            startup_metrics.flush(diagnostic="application_closed")
+        except OSError as error:
+            logging.getLogger(__name__).error(
+                "Could not persist shutdown diagnostics (exception=%s).",
+                type(error).__name__,
+            )
+        return result
+    except Exception as error:
+        stage = startup_metrics.current_stage
+        system_error_code = _windows_error_code(error)
+        startup_metrics.record_error(
+            stage,
+            error,
+            system_error_code=system_error_code,
         )
-    if config_manager.get("start_minimized", False):
-        window.showMinimized()
-    else:
-        window.show()
-    return application.exec()
+        startup_metrics.set_event_loop_state("startup_failed")
+        startup_metrics.set_window_state("not_presented")
+        logging.getLogger(__name__).error(
+            "Application startup failed during %s (exception=%s).",
+            stage,
+            type(error).__name__,
+        )
+        try:
+            startup_metrics.flush(diagnostic="startup_failed")
+        except OSError as logging_error:
+            logging.getLogger(__name__).error(
+                "Could not persist startup failure diagnostics (exception=%s).",
+                type(logging_error).__name__,
+            )
+        application = application or QApplication.instance()
+        message = (
+            "O aplicativo não conseguiu concluir a inicialização "
+            f"na etapa '{stage}' ({type(error).__name__}). "
+            "O cofre não foi desbloqueado. Consulte o diagnóstico local "
+            "de inicialização para mais informações."
+        )
+        if system_error_code is not None:
+            message += f"\nCódigo do sistema Windows: {system_error_code}."
+        if application is not None:
+            QMessageBox.critical(
+                None,
+                "Falha ao iniciar FortiCore Sentinel",
+                message,
+            )
+        elif sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(
+                    None,
+                    message,
+                    "Falha ao iniciar FortiCore Sentinel",
+                    0x10,
+                )
+            except Exception as display_error:
+                logging.getLogger(__name__).error(
+                    "Could not display startup failure (exception=%s).",
+                    type(display_error).__name__,
+                )
+        return 1
+    finally:
+        startup_metrics.cancel_slow_startup_watchdog()

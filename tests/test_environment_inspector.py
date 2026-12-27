@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from core.environment_inspector.coordinator import EnvironmentInspector
-from core.environment_inspector.models import RiskLevel
+from core.environment_inspector.models import InspectorReport, RiskLevel
 from core.environment_inspector.modules import (
     audit_defender,
     audit_forticore,
@@ -138,7 +138,9 @@ def test_report_requires_explicit_save_and_atomic_write(tmp_path):
     manager = EnvironmentReportManager(str(tmp_path))
     path = manager.save(report)
     assert Path(path).is_file()
-    saved = json.loads(Path(path).read_text(encoding="utf-8"))
+    assert Path(path).suffix == ".enc"
+    assert b'"generated_at"' not in Path(path).read_bytes()
+    saved = manager.load(path)
     assert saved["forticore_version"] == "test"
 
 
@@ -148,3 +150,15 @@ def test_report_storage_error_is_reported(tmp_path):
     with patch.object(Path, "mkdir", side_effect=PermissionError("denied")):
         with pytest.raises(ReportStorageError):
             manager.save(report)
+
+
+def test_environment_reports_apply_retention_limit(tmp_path):
+    manager = EnvironmentReportManager(str(tmp_path), retention_limit=2)
+    for index in range(4):
+        report = InspectorReport(
+            generated_at=f"2026-12-12T14:0{index}:00.000000+00:00",
+            forticore_version="test",
+            windows_version="test",
+        )
+        manager.save(report)
+    assert len(manager.list_reports()) == 2

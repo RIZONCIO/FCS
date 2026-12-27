@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QProgressDialog,
+    QProgressBar,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -48,6 +48,72 @@ from utils.phone_contacts import (
 
 
 _ALL_CATEGORIES = "Todas as categorias"
+
+
+class FortiCoreProgressDialog(QDialog):
+    """Responsive progress dialog with an explicit vertical layout."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("forticoreProgressDialog")
+        self.setModal(True)
+        self.setSizeGripEnabled(False)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        self._label = QLabel()
+        self._label.setObjectName("forticoreProgressLabel")
+        self._label.setWordWrap(True)
+        layout.addWidget(self._label)
+
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setObjectName("forticoreProgressBar")
+        self._progress_bar.setMinimumHeight(24)
+        self._progress_bar.setTextVisible(True)
+        self._progress_bar.setFormat("%p%")
+        layout.addWidget(self._progress_bar)
+
+        self.setMinimumWidth(440)
+        self.setMinimumHeight(156)
+
+    def setLabel(self, label):
+        layout = self.layout()
+        layout.replaceWidget(self._label, label)
+        self._label.deleteLater()
+        self._label = label
+        self._label.setObjectName("forticoreProgressLabel")
+        self._label.setWordWrap(True)
+
+    def setLabelText(self, text):
+        self._label.setText(text)
+
+    def labelText(self):
+        return self._label.text()
+
+    def setRange(self, minimum, maximum):
+        self._progress_bar.setRange(minimum, maximum)
+
+    def setValue(self, value):
+        self._progress_bar.setValue(value)
+
+    def setCancelButton(self, _button):
+        return None
+
+    def setMinimumDuration(self, _duration):
+        return None
+
+    def setAutoClose(self, _enabled):
+        return None
+
+    def setAutoReset(self, _enabled):
+        return None
+
+    def progressBar(self):
+        return self._progress_bar
 
 
 class PhoneCatalogPage(QWidget):
@@ -397,9 +463,7 @@ class PhoneCatalogPage(QWidget):
         self._import_failed = 0
         self._import_cancelled = False
         self._import_unprocessed = 0
-        self._import_progress = QProgressDialog(
-            self
-        )
+        self._import_progress = FortiCoreProgressDialog(self)
         self._import_total = len(self._import_queue)
         self._configure_progress_dialog(
             self._import_progress,
@@ -523,7 +587,8 @@ class PhoneCatalogPage(QWidget):
     def _configure_progress_dialog(progress, title, label_text, maximum):
         label = QLabel(label_text)
         label.setWordWrap(True)
-        label.setMinimumWidth(390)
+        label.setMinimumWidth(360)
+        label.setMinimumHeight(36)
         progress.setWindowTitle(title)
         progress.setLabel(label)
         progress.setRange(0, maximum)
@@ -533,8 +598,11 @@ class PhoneCatalogPage(QWidget):
         progress.setAutoClose(False)
         progress.setAutoReset(False)
         progress.setMinimumWidth(440)
-        progress.setMinimumHeight(130)
+        progress.setMinimumHeight(156)
         progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        if hasattr(progress, "progressBar"):
+            progress_bar = progress.progressBar()
+            progress_bar.setMinimumHeight(24)
 
     def _begin_vcard_export(self, path, contacts):
         if not contacts:
@@ -557,7 +625,7 @@ class PhoneCatalogPage(QWidget):
         self._export_queue = deque(contacts)
         self._export_total = len(self._export_queue)
         self._export_processed = 0
-        self._export_progress = QProgressDialog(self)
+        self._export_progress = FortiCoreProgressDialog(self)
         self._configure_progress_dialog(
             self._export_progress,
             "Exportando contatos",

@@ -3,8 +3,11 @@ import hashlib
 import hmac
 import shutil
 import pytest
+import pyotp
 from unittest.mock import patch
 from core.keepass_manager import KeePassManager
+from core.authentication_service import AuthenticationService
+from utils.secure_secret_store import SecureSecretStore
 
 
 @pytest.fixture
@@ -25,7 +28,8 @@ def test_create_and_verify_valid_vault(temp_vault_dir):
         manager = KeePassManager()
         assert manager.create_database() is True
         assert os.path.exists(manager.db_path)
-        assert os.path.exists(manager.hmac_key_path)
+        assert not os.path.exists(manager.hmac_key_path)
+        assert len(manager._get_hmac_key()) >= 32
         assert os.path.exists(manager.db_path + ".hmac")
 
         # Verifica integridade
@@ -131,8 +135,9 @@ def test_missing_hmac_key_on_existing_vault(temp_vault_dir):
         assert manager.create_database() is True
         manager.close_database()
 
-        # Remover .hmac_key
-        os.remove(manager.hmac_key_path)
+        # Remover a chave protegida do cofre seguro
+        account = SecureSecretStore.account("database-hmac", temp_vault_dir)
+        SecureSecretStore().delete(account)
 
         # Nova instância do manager
         manager2 = KeePassManager()
@@ -155,11 +160,20 @@ def test_restore_database_procedure(temp_vault_dir, tmp_path):
         
         manager = KeePassManager()
         assert manager.create_database() is True
+        authentication = AuthenticationService(temp_vault_dir)
+        secret = authentication.get_or_create_totp_secret()
+        authentication.configure_vault(
+            "Cofre de Teste",
+            "SenhaSegura@12345",
+            "SenhaSegura@12345",
+            pyotp.TOTP(secret).now(),
+        )
         
         # Criar backup válido
         assert manager.backup_database(backup_file) is True
         assert os.path.exists(backup_file)
         assert os.path.exists(backup_file + ".hmac")
+        assert os.path.exists(backup_file + ".recovery")
 
         # Corromper cofre principal
         with open(manager.db_path, "wb") as f:
@@ -167,11 +181,15 @@ def test_restore_database_procedure(temp_vault_dir, tmp_path):
         assert manager._verify_database_integrity() is False
 
         # Restaurar backup legítimo
-        assert manager.restore_database(backup_file) is True
+        assert manager.restore_database(
+            backup_file,
+            master_password="SenhaSegura@12345",
+            totp_code=pyotp.TOTP(secret).now(),
+        ) is True
         assert manager._verify_database_integrity() is True
 
         tampered_backup = str(backup_dir / "tampered_backup.kdbx")
-        for suffix in ("", ".hmac", ".hmac_key"):
+        for suffix in ("", ".hmac"):
             shutil.copy2(backup_file + suffix, tampered_backup + suffix)
         with open(tampered_backup, "ab") as f:
             f.write(b"TAMPERED_BACKUP")
@@ -181,6 +199,79 @@ def test_restore_database_procedure(temp_vault_dir, tmp_path):
         assert manager.restore_database(tampered_backup) is False
         with open(manager.db_path, "rb") as f:
             assert f.read() == current_database
+
+
+def test_incomplete_recovery_package_is_rejected(temp_vault_dir, tmp_path):
+    backup_file = str(tmp_path / "incomplete.kdbx")
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("tkinter.messagebox.showinfo"), \
+         patch("tkinter.messagebox.showerror"), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"):
+        manager = KeePassManager()
+        assert manager.create_database()
+        authentication = AuthenticationService(temp_vault_dir)
+        secret = authentication.get_or_create_totp_secret()
+        authentication.configure_vault(
+            "Cofre de Teste",
+            "SenhaSegura@12345",
+            "SenhaSegura@12345",
+            pyotp.TOTP(secret).now(),
+        )
+        assert manager.backup_database(backup_file)
+        os.remove(backup_file + ".recovery")
+        assert manager.restore_database(
+            backup_file,
+            master_password="SenhaSegura@12345",
+            totp_code=pyotp.TOTP(secret).now(),
+        ) is False
+
+
+def test_wrong_recovery_password_is_rejected(temp_vault_dir, tmp_path):
+    backup_file = str(tmp_path / "wrong-password.kdbx")
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("tkinter.messagebox.showinfo"), \
+         patch("tkinter.messagebox.showerror"), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"):
+        manager = KeePassManager()
+        assert manager.create_database()
+        authentication = AuthenticationService(temp_vault_dir)
+        secret = authentication.get_or_create_totp_secret()
+        authentication.configure_vault(
+            "Cofre de Teste",
+            "SenhaSegura@12345",
+            "SenhaSegura@12345",
+            pyotp.TOTP(secret).now(),
+        )
+        assert manager.backup_database(backup_file)
+        assert manager.restore_database(
+            backup_file,
+            master_password="SenhaIncorreta@123",
+            totp_code=pyotp.TOTP(secret).now(),
+        ) is False
+
+
+def test_wrong_totp_is_rejected(temp_vault_dir, tmp_path):
+    backup_file = str(tmp_path / "wrong-totp.kdbx")
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("tkinter.messagebox.showinfo"), \
+         patch("tkinter.messagebox.showerror"), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"):
+        manager = KeePassManager()
+        assert manager.create_database()
+        authentication = AuthenticationService(temp_vault_dir)
+        secret = authentication.get_or_create_totp_secret()
+        authentication.configure_vault(
+            "Cofre de Teste",
+            "SenhaSegura@12345",
+            "SenhaSegura@12345",
+            pyotp.TOTP(secret).now(),
+        )
+        assert manager.backup_database(backup_file)
+        assert manager.restore_database(
+            backup_file,
+            master_password="SenhaSegura@12345",
+            totp_code="000000",
+        ) is False
 
 
 def test_automatic_backup_contains_database_and_integrity_sidecars(temp_vault_dir):
@@ -201,12 +292,12 @@ def test_automatic_backup_contains_database_and_integrity_sidecars(temp_vault_di
         assert len(backups) == 1
         backup_path = os.path.join(backup_dir, backups[0])
         assert os.path.exists(backup_path + ".hmac")
-        assert os.path.exists(backup_path + ".hmac_key")
+        assert os.path.exists(backup_path + ".recovery")
+        assert not os.path.exists(backup_path + ".hmac_key")
 
         with open(backup_path, "rb") as f:
             data = f.read()
-        with open(backup_path + ".hmac_key", "rb") as f:
-            key = f.read()
+        key = manager._get_hmac_key()
         with open(backup_path + ".hmac", "r", encoding="utf-8") as f:
             expected_hmac = f.read().strip()
         assert hmac.compare_digest(
