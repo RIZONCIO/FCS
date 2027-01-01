@@ -51,8 +51,8 @@ Requisitos gerais de desenvolvimento:
 ## Como obter o projeto
 
 ```bash
-git clone https://github.com/RIZONCIO/GGS.git
-cd GGS
+git clone https://github.com/RIZONCIO/FCS.git
+cd FCS
 python -m pip install -r requirements.txt
 ```
 
@@ -154,7 +154,7 @@ no [relatório do tutorial](./docs/tutorial-lifecycle-audit.md).
 ## Problemas e segurança
 
 - Relate bugs e solicitações pelo
-  [GitHub Issues](https://github.com/RIZONCIO/GGS/issues).
+  [GitHub Issues](https://github.com/RIZONCIO/FCS/issues).
 - Para vulnerabilidades, não publique detalhes exploráveis publicamente; use o canal
   privado de contato disponível no perfil ou repositório oficial.
 - Consulte o projeto antes de assumir formatos, caminhos ou mecanismos internos:
@@ -166,6 +166,6 @@ Este projeto está licenciado sob a [MIT License](LICENSE).
 
 ## Links oficiais
 
-- Repositório: https://github.com/RIZONCIO/GGS
+- Repositório: https://github.com/RIZONCIO/FCS
 - XposedOrNot: https://xposedornot.com/
 - Have I Been Pwned: https://haveibeenpwned.com/
