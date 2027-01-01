@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+pytest.importorskip("ui.main_window", reason="Janela Tkinter legada removida na migracao PySide6")
 from ui.main_window import MainWindow
 from ui.tabs.security_tab import SecurityTab
 from ui.tabs.settings_tab import SettingsTab

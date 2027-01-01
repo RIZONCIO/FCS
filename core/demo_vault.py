@@ -3,7 +3,7 @@
 Security guarantees:
 - Never reads, writes, opens, or modifies any real KDBX file or backup.
 - Never invokes KeePassManager, AuthenticationService, or disk persistence.
-- Holds exclusively hardcoded, clearly labeled fictional examples in memory.
+- Holds exclusively dynamically generated, clearly labeled fictional examples in memory.
 - Discarded immediately when the tutorial completes, skips, or closes.
 """
 
@@ -13,19 +13,36 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import uuid
+import secrets
+import string
 
 
 _DEMO_TIMESTAMP = "Exemplo (Demonstração)"
 
 
+def _generate_demo_password(prefix: str = "Demo", length: int = 24) -> str:
+    alphabet = string.ascii_letters + string.digits + "!@#$%_-"
+    suffix = "".join(secrets.choice(alphabet) for _ in range(length))
+    return f"{prefix}-{suffix}"
+
+
+def _generate_demo_token(parts: int = 4) -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "-".join(
+        "".join(secrets.choice(alphabet) for _ in range(4))
+        for _ in range(parts)
+    )
+
+
 def create_demo_vault_entries() -> List[Dict[str, Any]]:
     """Returns fresh copies of purely fictional vault entries for onboarding."""
+    session_id = secrets.token_hex(4)
     raw_entries: List[Dict[str, Any]] = [
         {
             "id": "demo-email-01",
             "title": "E-mail Pessoal (Exemplo Fictício)",
-            "username": "ana.silva.demo@exemplo-ficticio.invalid",
-            "password": "DemoEmail#2026!Ficticio",
+            "username": f"ana.silva.demo-{session_id}@example.invalid",
+            "password": _generate_demo_password("EmailDemo"),
             "url": "https://correio.exemplo-ficticio.invalid",
             "notes": (
                 "Exemplo fictício de conta de e-mail para o tutorial. "
@@ -34,7 +51,7 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
             "modified": _DEMO_TIMESTAMP,
             "custom_properties": {
                 "entry_type": "login",
-                "codigo_recuperacao": "DEMO-REC-0001",
+                "codigo_recuperacao": _generate_demo_token(),
             },
             "protected_properties": ["codigo_recuperacao"],
             "is_demo": True,
@@ -43,7 +60,7 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
             "id": "demo-social-02",
             "title": "Rede Social Horizon (Demonstração)",
             "username": "@perfil_demo_ficticio",
-            "password": "SocialDemo@9876!Exemplo",
+            "password": _generate_demo_password("SocialDemo"),
             "url": "https://social.exemplo-ficticio.invalid",
             "notes": (
                 "Conta fictícia de rede social criada apenas para demonstrar "
@@ -60,8 +77,8 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
         {
             "id": "demo-cloud-03",
             "title": "Nuvem Segura Demo (Exemplo Fictício)",
-            "username": "arquivos.demo@exemplo-ficticio.invalid",
-            "password": "NuvemFicticia!4567#",
+            "username": f"arquivos.demo-{session_id}@example.invalid",
+            "password": _generate_demo_password("CloudDemo"),
             "url": "https://nuvem.exemplo-ficticio.invalid",
             "notes": (
                 "Serviço de armazenamento demonstrativo fictício. "
@@ -79,7 +96,7 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
             "id": "demo-bank-04",
             "title": "Banco Digital Aurora (Exemplo Fictício)",
             "username": "ag0001-conta-demo-000",
-            "password": "BancoDemo$2026*Seguro",
+            "password": _generate_demo_password("BancoDemo"),
             "url": "https://banco-aurora.exemplo-ficticio.invalid",
             "notes": (
                 "Conta bancária inteiramente fictícia apenas para demonstração. "
@@ -88,7 +105,7 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
             "modified": _DEMO_TIMESTAMP,
             "custom_properties": {
                 "entry_type": "finance",
-                "chave_seguranca": "CHAVE-FICTICIA-0000",
+                "chave_seguranca": _generate_demo_token(),
             },
             "protected_properties": ["chave_seguranca"],
             "is_demo": True,
@@ -96,14 +113,14 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
         {
             "id": "demo-license-05",
             "title": "Suíte Criativa Demo (Demonstração)",
-            "username": "licenca.demo@exemplo-ficticio.invalid",
-            "password": "LIC-DEMO-0000-1111-2222",
+            "username": f"licenca.demo-{session_id}@example.invalid",
+            "password": _generate_demo_token(),
             "url": "https://licencas.exemplo-ficticio.invalid",
             "notes": "Exemplo fictício de chave de licença de software.",
             "modified": _DEMO_TIMESTAMP,
             "custom_properties": {
                 "entry_type": "license",
-                "serial": "XXXX-DEMO-0000-YYYY",
+                "serial": _generate_demo_token(),
             },
             "protected_properties": ["serial"],
             "is_demo": True,
@@ -112,7 +129,7 @@ def create_demo_vault_entries() -> List[Dict[str, Any]]:
             "id": "demo-note-06",
             "title": "Nota de Recuperação (Exemplo Fictício)",
             "username": "anotacao-demo",
-            "password": "NotaSegura#Demo2026",
+            "password": _generate_demo_password("NotaDemo"),
             "url": "",
             "notes": (
                 "Exemplo fictício de nota segura para guardar informações "

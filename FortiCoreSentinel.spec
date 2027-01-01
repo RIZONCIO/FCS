@@ -2,7 +2,6 @@
 
 from PyInstaller.utils.hooks import collect_submodules
 from pathlib import Path
-from PyInstaller.building.datastruct import Tree
 
 
 block_cipher = None
@@ -14,16 +13,20 @@ hidden_imports = (
     + collect_submodules("cryptography")
     + collect_submodules("argon2")
 )
+data_files = [
+    (str(project_root / "img"), "img"),
+    (str(project_root / "ui" / "assets"), "ui/assets"),
+    (str(project_root / "ui" / "theme"), "ui/theme"),
+]
+optional_assets = project_root / "assets"
+if optional_assets.is_dir():
+    data_files.append((str(optional_assets), "assets"))
 
 a = Analysis(
     [str(project_root / "main.py")],
     pathex=[str(project_root)],
     binaries=[],
-    datas=[
-        (str(project_root / "img"), "img"),
-        (str(project_root / "ui" / "assets"), "ui/assets"),
-        (str(project_root / "ui" / "theme"), "ui/theme"),
-    ],
+    datas=data_files,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
@@ -62,9 +65,6 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    Tree(str(project_root / "img"), prefix="img"),
-    Tree(str(project_root / "ui" / "assets"), prefix="ui/assets"),
-    Tree(str(project_root / "ui" / "theme"), prefix="ui/theme"),
     strip=False,
     upx=False,
     upx_exclude=[],

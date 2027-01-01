@@ -23,6 +23,61 @@ _HASHER = argon2.PasswordHasher(
 )
 
 
+def _password_integrity_key(vault_directory: str) -> bytes:
+    account = SecureSecretStore.account("master-password-hmac", vault_directory)
+    store = SecureSecretStore()
+    protected = store.get(account)
+    if protected:
+        try:
+            key = bytes.fromhex(protected)
+            if len(key) >= 32:
+                return key
+        except ValueError:
+            pass
+    key = os.urandom(32)
+    store.set(account, key.hex())
+    return key
+
+
+def _ensure_password_integrity(password_hash: str, hash_path: str) -> None:
+    vault_directory = os.path.dirname(os.path.abspath(hash_path))
+    key = _password_integrity_key(vault_directory)
+    integrity_path = hash_path + ".integrity"
+    envelope = {
+        "version": 1,
+        "algorithm": "argon2id",
+        "hash": password_hash,
+        "hmac": hmac.new(
+            key,
+            f"v1:argon2id:{password_hash}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest(),
+    }
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=vault_directory,
+            prefix=".senha-mestre-integrity-",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temp_path = file.name
+            import json
+            json.dump(envelope, file, sort_keys=True)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp_path, integrity_path)
+        temp_path = None
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
 def hash_master_password(password: str) -> str:
     return _HASHER.hash(password)
 
@@ -41,9 +96,29 @@ def verify_master_password(password: str, hash_path: str, backup_path: str) -> b
         return False
     if stored_hash.startswith("$argon2"):
         try:
-            return _HASHER.verify(stored_hash, password)
+            if not _HASHER.verify(stored_hash, password):
+                return False
+            try:
+                _ensure_password_integrity(stored_hash, hash_path)
+            except (OSError, SecureSecretStoreError):
+                pass
+            return True
         except Exception:
             return False
+
+    try:
+        store = SecureSecretStore()
+        format_account = SecureSecretStore.account(
+            "master-password-format", os.path.dirname(os.path.abspath(hash_path))
+        )
+        if store.get(format_account) == "argon2id":
+            return False
+    except SecureSecretStoreError:
+        pass
+
+    integrity_path = hash_path + ".integrity"
+    if os.path.exists(integrity_path):
+        return False
 
     legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
     if not hmac.compare_digest(legacy_hash, stored_hash.lower()):
@@ -69,14 +144,20 @@ def verify_master_password(password: str, hash_path: str, backup_path: str) -> b
         temp_path = None
         if os.name != "nt":
             os.chmod(hash_path, 0o600)
-    except OSError as error:
+        _ensure_password_integrity(migrated_hash, hash_path)
+        store = SecureSecretStore()
+        format_account = SecureSecretStore.account(
+            "master-password-format", os.path.dirname(os.path.abspath(hash_path))
+        )
+        store.set(format_account, "argon2id")
+    except (OSError, SecureSecretStoreError) as error:
         print(f"Aviso: Não foi possível migrar hash para Argon2id: {error}")
         if temp_path:
             try:
                 os.unlink(temp_path)
             except OSError:
                 pass
-        return True
+        return False
 
     try:
         if not os.path.exists(backup_path):
@@ -154,8 +235,38 @@ def save_vault_configuration(
     with open(config_path, "w", encoding="utf-8") as file:
         file.write(f"nome_cofre={vault_name}\nconfigurado=true")
     if password_hash:
-        with open(password_path, "w", encoding="utf-8") as file:
-            file.write(password_hash)
+        directory = os.path.dirname(os.path.abspath(password_path))
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=directory,
+                prefix=".senha-mestre-",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temp_path = file.name
+                file.write(password_hash)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp_path, password_path)
+            temp_path = None
+            if os.name != "nt":
+                os.chmod(password_path, 0o600)
+            _ensure_password_integrity(password_hash, password_path)
+            store = SecureSecretStore()
+            format_account = SecureSecretStore.account(
+                "master-password-format", directory
+            )
+            store.set(format_account, "argon2id")
+        except Exception:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+            raise
 
 
 def is_first_setup(config_path: str, database_path: str) -> bool:

@@ -680,7 +680,7 @@ class VaultPage(QWidget):
         layout.addWidget(self.demo_banner)
 
         self.hero = QFrame()
-        self.hero.setObjectName("heroCard")
+        self.hero.setObjectName("vaultHeader")
         hero_layout = QHBoxLayout(self.hero)
         hero_layout.setContentsMargins(16, 12, 16, 12)
         hero_layout.setSpacing(14)
@@ -1418,10 +1418,30 @@ class VaultPage(QWidget):
             )
             return
 
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "Salvar backup", "forticore-backup.kdbx", "KeePass (*.kdbx)"
+        recovery_password, accepted = QInputDialog.getText(
+            self,
+            "Senha de recuperação",
+            "Defina uma senha independente (mínimo 12 caracteres):",
+            QLineEdit.EchoMode.Password,
         )
-        if path and self.manager.backup_database(path):
+        if not accepted or len(recovery_password) < 12:
+            return
+        confirmation, accepted = QInputDialog.getText(
+            self,
+            "Confirmar senha",
+            "Repita a senha de recuperação:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted or confirmation != recovery_password:
+            QMessageBox.warning(self, "Senha inválida", "As senhas não coincidem.")
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self,
+            "Salvar backup",
+            "forticore-backup.fcbak",
+            "FortiCore Backup (*.fcbak)",
+        )
+        if path and self.manager.create_unified_backup(path, recovery_password):
             if self.notify_action is not None:
                 self.notify_action("Backup verificado criado.", "backup_completed")
 
@@ -1437,7 +1457,10 @@ class VaultPage(QWidget):
             return
 
         path, _filter = QFileDialog.getOpenFileName(
-            self, "Selecionar backup", "", "KeePass (*.kdbx)"
+            self,
+            "Selecionar backup",
+            "",
+            "FortiCore Backup (*.fcbak);;Backup legado (*.kdbx)",
         )
         if not path:
             return
@@ -1450,6 +1473,16 @@ class VaultPage(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        recovery_password = None
+        if path.lower().endswith(".fcbak"):
+            recovery_password, accepted = QInputDialog.getText(
+                self,
+                "Senha de recuperação",
+                "Senha usada para proteger o arquivo .fcbak:",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted:
+                return
         if self.is_unlocked():
             self.lock_callback()
         master_password, accepted = QInputDialog.getText(
@@ -1468,11 +1501,20 @@ class VaultPage(QWidget):
         )
         if not accepted:
             return
-        if self.manager.restore_database(
-            path,
-            master_password=master_password,
-            totp_code=totp_code or None,
-        ):
+        if path.lower().endswith(".fcbak"):
+            restored = self.manager.restore_unified_backup(
+                path,
+                recovery_password,
+                master_password,
+                totp_code or None,
+            )
+        else:
+            restored = self.manager.restore_database(
+                path,
+                master_password=master_password,
+                totp_code=totp_code or None,
+            )
+        if restored:
             self.refresh()
             if self.notify_action is not None:
                 self.notify_action(

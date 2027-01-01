@@ -14,7 +14,8 @@ from typing import Any, Callable
 
 
 HIBP_API_BASE = "https://haveibeenpwned.com/api/v3"
-HIBP_USER_AGENT = "FortiCore Sentinel/1.0 Beta (local desktop application)"
+from utils.version import NAME, VERSION
+HIBP_USER_AGENT = f"{NAME}/{VERSION} (local desktop application)"
 HIBP_API_KEY_PATTERN = re.compile(r"^[A-Fa-f0-9]{32}$")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _KEYRING_SERVICE = "FortiCore Sentinel HIBP"

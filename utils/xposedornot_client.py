@@ -14,7 +14,8 @@ from typing import Any, Callable
 
 
 XON_API_BASE = "https://api.xposedornot.com"
-XON_USER_AGENT = "FortiCore Sentinel/1.0 Beta"
+from utils.version import NAME, VERSION
+XON_USER_AGENT = f"{NAME}/{VERSION}"
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MAX_RESPONSE_BYTES = 2_000_000
 

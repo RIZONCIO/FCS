@@ -41,6 +41,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "lock_on_minimize": True,           # Trancar cofre ao minimizar em novas instalações
     "clear_search_on_close": True,      # Limpar busca ao fechar ou alternar
     "environment_inspector_prompted": False,
+    "backup_destination": "",
+    "last_backup_path": "",
+    "last_backup_date": "",
+    "last_backup_size": 0,
 }
 
 
@@ -103,7 +107,7 @@ class ConfigManager:
     @staticmethod
     def _is_valid_value(key: str, value: Any) -> bool:
         if key == "language":
-            return value in ("pt-BR", "pt-PT", "en", "es", "ru")
+            return value in ("pt-BR", "en", "es", "ru")
         if key == "theme":
             return value in ("w7_light", "w7_dark")
         if key == "visual_style":
@@ -153,6 +157,8 @@ class ConfigManager:
         return True
 
     def _normalize_loaded_config(self):
+        if self._config.get("language") == "pt-PT":
+            self._config["language"] = "pt-BR"
         for key, default in DEFAULT_CONFIG.items():
             if not self._is_valid_value(key, self._config.get(key)):
                 self._config[key] = default

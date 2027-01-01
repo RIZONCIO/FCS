@@ -124,9 +124,14 @@ class StartupMetrics:
 
     @staticmethod
     def _report_path() -> Path:
-        from utils.caminhos import get_personal_data_root
+        from utils.caminhos import USER_DATA_DIRECTORY_NAME, get_local_app_data
 
-        return get_personal_data_root() / "Logs" / "startup-performance.json"
+        return (
+            get_local_app_data()
+            / USER_DATA_DIRECTORY_NAME
+            / "Logs"
+            / "startup-performance.json"
+        )
 
     def flush(self, diagnostic: str = "startup_snapshot") -> Path:
         path = self._report_path()

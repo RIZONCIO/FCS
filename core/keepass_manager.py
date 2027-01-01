@@ -1,16 +1,20 @@
 import os
-import hashlib
 import hmac
 import shutil
 import json
+import errno
 import base64
 import tempfile
+import threading
 from datetime import datetime
 from typing import List, Dict, Optional
 import secrets
 import time
 import ctypes
 from ctypes import wintypes
+from utils.backup_package import create_package, read_package
+from utils.system_logger import system_logger
+import hashlib
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from argon2.low_level import hash_secret_raw, Type as Argon2Type
 import argon2
@@ -18,6 +22,10 @@ import argon2
 
 from utils.caminhos import get_pasta_cofre
 from utils.secure_secret_store import SecureSecretStore, SecureSecretStoreError
+from utils.version import NAME, VERSION
+
+
+_VAULT_IO_LOCK = threading.RLock()
 
 
 class KeePassManager:
@@ -42,10 +50,166 @@ class KeePassManager:
         self.credential_provider = credential_provider
         self.notification_handler = notification_handler
         self.session_closer = session_closer
+        self._vault_access_lock_fd = None
+        canonical_database = os.path.realpath(os.path.abspath(self.db_path))
+        lock_identity = hashlib.sha256(
+            canonical_database.casefold().encode("utf-8")
+            if os.name == "nt"
+            else canonical_database.encode("utf-8")
+        ).hexdigest()[:24]
+        self._vault_access_lock_path = os.path.join(
+            self.pasta_cofre, f".vault-access-{lock_identity}.lock"
+        )
 
         # Criar pasta se não existir - OPERAÇÃO SEGURA
         if not os.path.exists(self.pasta_cofre):
             os.makedirs(self.pasta_cofre)
+        self._recover_interrupted_creation()
+
+    def _acquire_vault_access_lock(self) -> bool:
+        if self._vault_access_lock_fd is not None:
+            return True
+        os.makedirs(self.pasta_cofre, exist_ok=True)
+        fd = os.open(
+            self._vault_access_lock_path,
+            os.O_CREAT | os.O_RDWR,
+            0o600,
+        )
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.read(fd, 1) == b"":
+                os.write(fd, b"\0")
+                os.fsync(fd)
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._vault_access_lock_fd = fd
+            return True
+        except (OSError, BlockingIOError):
+            os.close(fd)
+            return False
+
+    def _release_vault_access_lock(self) -> None:
+        fd = self._vault_access_lock_fd
+        if fd is None:
+            return
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+            self._vault_access_lock_fd = None
+
+    @staticmethod
+    def _write_creation_journal(lock_fd: int, journal: Dict) -> None:
+        payload = json.dumps(journal, sort_keys=True).encode("utf-8")
+        os.lseek(lock_fd, 0, os.SEEK_SET)
+        os.ftruncate(lock_fd, 0)
+        written = 0
+        while written < len(payload):
+            count = os.write(lock_fd, payload[written:])
+            if count <= 0:
+                raise OSError("Não foi possível registrar a transação do cofre.")
+            written += count
+        os.fsync(lock_fd)
+
+    def _recover_interrupted_creation(self) -> None:
+        lock_path = os.path.join(self.pasta_cofre, ".vault-create.lock")
+        if not os.path.isfile(lock_path):
+            return
+        try:
+            with open(lock_path, "r", encoding="utf-8") as lock_file:
+                journal = json.load(lock_file)
+            pid = journal["pid"]
+            if not isinstance(pid, int) or pid <= 0:
+                raise ValueError("Identificador de processo inválido.")
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+            raise RuntimeError(
+                "A trava de criação do cofre está ilegível; a recuperação foi bloqueada."
+            ) from error
+
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError as error:
+            raise RuntimeError(
+                "Outra instância ainda está criando o cofre."
+            ) from error
+        except OSError as error:
+            if error.errno != errno.ESRCH:
+                raise RuntimeError(
+                    "Não foi possível determinar se a criação anterior ainda está ativa."
+                ) from error
+        else:
+            raise RuntimeError("Outra instância ainda está criando o cofre.")
+
+        expected_hashes = {
+            self.db_path: journal.get("database_sha256"),
+            self.db_path + ".hmac": journal.get("hmac_sha256"),
+        }
+        actual_hashes = {}
+        for path, expected in expected_hashes.items():
+            if not os.path.lexists(path):
+                actual_hashes[path] = None
+                continue
+            if not os.path.isfile(path) or not expected:
+                raise RuntimeError(
+                    "A criação anterior deixou arquivos sem validação; "
+                    "os dados foram preservados."
+                )
+            with open(path, "rb") as file:
+                actual_hashes[path] = hashlib.sha256(file.read()).hexdigest()
+            if actual_hashes[path] != expected:
+                raise RuntimeError(
+                    "Um arquivo mudou desde a criação interrompida; "
+                    "a recuperação não o removerá."
+                )
+
+        database_exists = actual_hashes[self.db_path] is not None
+        signature_exists = actual_hashes[self.db_path + ".hmac"] is not None
+        if database_exists and signature_exists:
+            if self._verify_database_integrity():
+                os.unlink(lock_path)
+                return
+            raise RuntimeError(
+                "O KDBX e sua assinatura existem, mas não puderam ser validados; "
+                "os dados foram preservados."
+            )
+
+        for path in (self.db_path + ".hmac", self.db_path):
+            if actual_hashes[path] is not None:
+                os.unlink(path)
+
+        if journal.get("created_hmac_key") and journal.get("key_fingerprint"):
+            store = SecureSecretStore()
+            account = SecureSecretStore.account("database-hmac", self.pasta_cofre)
+            protected = store.get(account)
+            if protected:
+                try:
+                    fingerprint = hashlib.sha256(bytes.fromhex(protected)).hexdigest()
+                except ValueError as error:
+                    raise RuntimeError(
+                        "A chave da criação interrompida não pôde ser validada."
+                    ) from error
+                if fingerprint == journal["key_fingerprint"]:
+                    store.delete(account)
+        os.unlink(lock_path)
 
     @staticmethod
     def _set_hidden_attribute(path: str) -> None:
@@ -105,6 +269,12 @@ class KeePassManager:
         store = SecureSecretStore()
         protected = store.get(account)
         if protected:
+            try:
+                key = bytes.fromhex(protected)
+            except ValueError as error:
+                raise ValueError("Chave HMAC protegida corrompida.") from error
+            if len(key) < 32:
+                raise ValueError("Chave HMAC protegida corrompida ou incompleta.")
             return
         if os.path.exists(self.hmac_key_path):
             with open(self.hmac_key_path, "rb") as file:
@@ -113,6 +283,10 @@ class KeePassManager:
                 raise ValueError("Chave HMAC corrompida ou incompleta.")
             try:
                 store.set(account, hmac_key.hex())
+                if store.get(account) != hmac_key.hex():
+                    raise SecureSecretStoreError(
+                        "A chave HMAC protegida não pôde ser validada após a gravação."
+                    )
                 os.unlink(self.hmac_key_path)
                 return
             except (OSError, SecureSecretStoreError) as error:
@@ -127,6 +301,10 @@ class KeePassManager:
         hmac_key = secrets.token_bytes(32)
         try:
             store.set(account, hmac_key.hex())
+            if store.get(account) != hmac_key.hex():
+                raise SecureSecretStoreError(
+                    "A chave HMAC protegida não pôde ser validada após a gravação."
+                )
         except SecureSecretStoreError as error:
             raise ValueError(
                 "Não foi possível criar a chave HMAC protegida."
@@ -188,9 +366,17 @@ class KeePassManager:
         return os.path.exists(self.db_path)
 
     def _safe_save_with_hmac(self):
+        with _VAULT_IO_LOCK:
+            return self._safe_save_with_hmac_locked()
+
+    def _safe_save_with_hmac_locked(self):
         """NOVO: Salva o banco e atualiza HMAC de forma segura"""
         if not self.db:
             return False
+        if self._vault_access_lock_fd is None:
+            if not self._acquire_vault_access_lock():
+                print("O cofre está aberto em outra instância.")
+                return False
 
         try:
             # 1. Salvar o banco primeiro
@@ -219,65 +405,216 @@ class KeePassManager:
 
     def create_database(self) -> bool:
         """Cria um novo banco de dados KeePass - VERSÃO CORRIGIDA SEM DUPLICAÇÃO DE INTERFACE"""
+        if not self._acquire_vault_access_lock():
+            self._notify(
+                "error",
+                "Cofre já aberto",
+                "Este cofre já está aberto em outra instância.",
+            )
+            return False
+        lock_path = os.path.join(self.pasta_cofre, ".vault-create.lock")
+        lock_fd = None
+        account = SecureSecretStore.account("database-hmac", self.pasta_cofre)
+        store = None
+        created_hmac_key = False
+        committed_paths = []
+        existing_vault_detected = False
+        creation_committed = False
         try:
             from pykeepass import create_database, PyKeePass
 
-            # CORREÇÃO: Usar apenas a interface do autenticacao_2fa.py
-            # Não criar diálogos aqui - usar obter_senha_mestre que já tem tudo integrado
-            password = self._get_master_password()
+            os.makedirs(self.pasta_cofre, exist_ok=True)
+            if os.path.lexists(self.db_path) or os.path.lexists(self.db_path + ".hmac"):
+                existing_vault_detected = True
+                raise FileExistsError(
+                    "Já existe um KDBX ou uma assinatura neste diretório; "
+                    "a criação não substituirá arquivos existentes."
+                )
+            lock_fd = os.open(
+                lock_path,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+            journal = {
+                "version": 1,
+                "pid": os.getpid(),
+                "state": "preparing",
+                "created_hmac_key": False,
+            }
+            self._write_creation_journal(lock_fd, journal)
 
+            password = self._get_master_password()
             if not password:
                 return False
 
-            # Inicialização explícita para novo cofre
+            store = SecureSecretStore()
+            had_protected_key = store.get(account) is not None
+            had_legacy_key = os.path.isfile(self.hmac_key_path)
+            created_hmac_key = not had_protected_key and not had_legacy_key
             self._ensure_hmac_key(creating_new=True)
+            hmac_key = self._get_hmac_key()
+            journal.update(
+                created_hmac_key=created_hmac_key,
+                key_fingerprint=hashlib.sha256(hmac_key).hexdigest(),
+            )
+            self._write_creation_journal(lock_fd, journal)
             self._initialized = True
 
-            # Criar banco com a senha obtida da interface unificada
-            create_database(self.db_path, password=password)
+            with _VAULT_IO_LOCK:
+                with tempfile.TemporaryDirectory(
+                    prefix=".vault-create-",
+                    dir=self.pasta_cofre,
+                ) as staging_directory:
+                    staged_database_path = os.path.join(
+                        staging_directory, "forticore.kdbx"
+                    )
+                    create_database(staged_database_path, password=password)
+                    staged_database = PyKeePass(
+                        staged_database_path, password=password
+                    )
+                    main_group = staged_database.add_group(
+                        staged_database.root_group, "FortiCore Senhas"
+                    )
+                    metadata = (
+                        f"Criado em: {datetime.now().isoformat()}\n"
+                        f"Versão: {NAME} {VERSION}"
+                    )
+                    staged_database.add_entry(
+                        main_group,
+                        title="📋 Metadados do Cofre",
+                        username="system",
+                        password="",
+                        notes=metadata,
+                    )
+                    staged_database.save()
+                    PyKeePass(staged_database_path, password=password)
 
-            # Abrir banco recém-criado
-            self.db = PyKeePass(self.db_path, password=password)
-            self.master_password = password
+                    with open(staged_database_path, "rb") as database_file:
+                        database_data = database_file.read()
+                    signature = hmac.new(
+                        hmac_key, database_data, hashlib.sha256
+                    ).hexdigest()
+                    staged_hmac_path = staged_database_path + ".hmac"
+                    with open(staged_hmac_path, "xb") as hmac_file:
+                        hmac_file.write(signature.encode("ascii"))
+                        hmac_file.flush()
+                        os.fsync(hmac_file.fileno())
+                    if not hmac.compare_digest(
+                        hmac.new(
+                            hmac_key, database_data, hashlib.sha256
+                        ).hexdigest(),
+                        signature,
+                    ):
+                        raise OSError("A validação HMAC do KDBX temporário falhou.")
 
-            # Criar grupo principal
-            main_group = self.db.add_group(self.db.root_group, "FortiCore Senhas")
+                    journal.update(
+                        state="ready",
+                        database_sha256=hashlib.sha256(database_data).hexdigest(),
+                        hmac_sha256=hashlib.sha256(
+                            signature.encode("ascii")
+                        ).hexdigest(),
+                    )
+                    self._write_creation_journal(lock_fd, journal)
 
-            # Adicionar entrada de metadados
-            metadata = (
-                f"Criado em: {datetime.now().isoformat()}\n"
-                "Versão: FortiCore Sentinel 1.0 Beta"
-            )
-            self.db.add_entry(
-                main_group,
-                title="📋 Metadados do Cofre",
-                username="system",
-                password="",
-                notes=metadata,
-            )
+                    for staged_path, destination in (
+                        (staged_database_path, self.db_path),
+                        (staged_hmac_path, self.db_path + ".hmac"),
+                    ):
+                        if os.name == "nt":
+                            os.rename(staged_path, destination)
+                        else:
+                            os.link(staged_path, destination)
+                        committed_paths.append(destination)
 
-            # Usar salvamento seguro
-            if self._safe_save_with_hmac():
-                self._notify_database_opened()
-                self._notify("info", "Sucesso", "Cofre KeePass criado com sucesso!")
-                return True
-            else:
-                self._notify("error", "Erro", "Falha ao salvar cofre inicial!")
-                self.db = None
-                self.master_password = None
-                self._close_auth_session()
-                return False
+                    self.db = PyKeePass(self.db_path, password=password)
+                    self.master_password = password
+                    if not self._verify_database_integrity():
+                        raise OSError(
+                            "A integridade do KDBX final não foi confirmada."
+                        )
+                    creation_committed = True
+
+            if self._auto_backup_enabled():
+                try:
+                    self._create_automatic_backup()
+                except Exception as backup_error:
+                    print(
+                        "Aviso: cofre íntegro, mas o backup inicial falhou "
+                        f"({type(backup_error).__name__})."
+                    )
+            self._notify_database_opened()
+            self._notify("info", "Sucesso", "Cofre KeePass criado com sucesso!")
+            return True
 
         except Exception as e:
             self.db = None
             self.master_password = None
-            self._close_auth_session()
+            for path in (
+                reversed(committed_paths) if not creation_committed else ()
+            ):
+                try:
+                    expected = (
+                        journal.get("database_sha256")
+                        if path == self.db_path
+                        else journal.get("hmac_sha256")
+                    )
+                    with open(path, "rb") as file:
+                        actual = hashlib.sha256(file.read()).hexdigest()
+                    if expected and actual == expected:
+                        os.unlink(path)
+                    else:
+                        print(
+                            "Arquivo do cofre mudou durante a falha; "
+                            "o arquivo foi preservado."
+                        )
+                except OSError as cleanup_error:
+                    print(
+                        "Erro ao remover arquivo parcial do cofre "
+                        f"({type(cleanup_error).__name__})."
+                    )
+            if created_hmac_key and store is not None and not creation_committed:
+                try:
+                    protected = store.get(account)
+                    fingerprint = (
+                        hashlib.sha256(bytes.fromhex(protected)).hexdigest()
+                        if protected
+                        else None
+                    )
+                    if not journal.get("key_fingerprint") or fingerprint == journal.get(
+                        "key_fingerprint"
+                    ):
+                        store.delete(account)
+                except (SecureSecretStoreError, ValueError) as cleanup_error:
+                    print(
+                        "Erro ao remover chave HMAC órfã "
+                        f"({type(cleanup_error).__name__})."
+                    )
+            if not existing_vault_detected:
+                self._close_auth_session()
             self._notify("error", "Erro", f"Erro ao criar cofre: {str(e)}")
             return False
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+                try:
+                    os.unlink(lock_path)
+                except OSError as error:
+                    print(
+                        "Erro ao remover trava temporária de criação "
+                        f"({type(error).__name__})."
+                    )
 
     def open_database(self) -> bool:
         """Abre o banco de dados KeePass com verificação estrita de integridade HMAC"""
         try:
+            if not self._acquire_vault_access_lock():
+                self._notify(
+                    "error",
+                    "Cofre já aberto",
+                    "Este cofre já está aberto em outra instância.\n\n"
+                    "Não abra ou modifique o banco simultaneamente.",
+                )
+                return False
             # Import dinâmico
             from pykeepass import PyKeePass
             from pykeepass.exceptions import CredentialsError
@@ -353,16 +690,27 @@ class KeePassManager:
 
             hmac_value = self._calculate_hmac(db_data)
             hmac_file = self.db_path + ".hmac"
-            hmac_tmp = hmac_file + ".tmp"
-
-            # Salvar HMAC de forma atômica para evitar PermissionError com atributos do Windows e corrupção
             for attempt in range(max_attempts):
+                hmac_tmp = None
                 try:
-                    with open(hmac_tmp, "w", encoding="utf-8") as f:
+                    with tempfile.NamedTemporaryFile(
+                        "w",
+                        encoding="ascii",
+                        dir=os.path.dirname(os.path.abspath(hmac_file)),
+                        prefix=".forticore-hmac-",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as f:
+                        hmac_tmp = f.name
                         f.write(hmac_value)
+                        f.flush()
+                        os.fsync(f.fileno())
                     os.replace(hmac_tmp, hmac_file)
+                    hmac_tmp = None
                     break
                 except (OSError, IOError) as e:
+                    if hmac_tmp and os.path.exists(hmac_tmp):
+                        os.unlink(hmac_tmp)
                     if attempt == max_attempts - 1:
                         print(
                             f"Erro ao salvar HMAC após {max_attempts} tentativas: {e}"
@@ -496,6 +844,23 @@ class KeePassManager:
                     pass
             raise
 
+    def _collect_backup_auxiliary(self) -> dict:
+        auxiliary = {}
+        for name in (
+            "senha_mestre.txt",
+            "senha_mestre.txt.bak",
+            "config_cofre.txt",
+            "authentication_security.json",
+            "app_config.json",
+        ):
+            path = os.path.join(self.pasta_cofre, name)
+            if os.path.isfile(path):
+                if os.path.getsize(path) > 2 * 1024 * 1024:
+                    continue
+                with open(path, "rb") as file:
+                    auxiliary[name] = file.read()
+        return auxiliary
+
     def _create_automatic_backup(self):
         if self._auto_backup_in_progress:
             return
@@ -503,10 +868,26 @@ class KeePassManager:
         backup_dir = os.path.join(self.pasta_cofre, "backups")
         os.makedirs(backup_dir, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        backup_path = os.path.join(backup_dir, f"forticore-{timestamp}.kdbx")
+        backup_path = os.path.join(backup_dir, f"forticore-{timestamp}.fcbak")
         self._auto_backup_in_progress = True
         try:
-            self._copy_verified_backup(backup_path)
+            recovery_password = self.master_password
+            if not recovery_password or len(recovery_password) < 12:
+                return
+            create_package(
+                backup_path,
+                self.db_path,
+                self.db_path + ".hmac",
+                self._get_hmac_key(),
+                recovery_password,
+                self._collect_backup_auxiliary(),
+                SecureSecretStore().get(
+                    SecureSecretStore.account("totp-secret", self.pasta_cofre)
+                ),
+                SecureSecretStore().get(
+                    SecureSecretStore.account("security-state-hmac", self.pasta_cofre)
+                ),
+            )
         finally:
             self._auto_backup_in_progress = False
 
@@ -648,7 +1029,7 @@ class KeePassManager:
             timestamp = datetime.now().isoformat()
             enhanced_notes = (
                 f"{notes}\n\n--- Metadados ---\nCriado: {timestamp}\n"
-                "FortiCore Sentinel 1.0 Beta"
+                f"{NAME} {VERSION}"
             )
 
             # Adicionar entrada
@@ -1132,7 +1513,7 @@ class KeePassManager:
                     # Adicionar novos metadados
                     notes += (
                         f"\n\n--- Metadados ---\nModificado: {timestamp}\n"
-                        "FortiCore Sentinel 1.0 Beta"
+                        f"{NAME} {VERSION}"
                     )
                 entry_object.notes = notes
 
@@ -1179,9 +1560,184 @@ class KeePassManager:
             self._notify("error", "Erro", f"Erro ao excluir entrada: {str(e)}")
             return False
 
+    def create_unified_backup(self, backup_path: str, recovery_password: str) -> dict:
+        """Cria um único arquivo .fcbak criptografado e autenticado."""
+        if not backup_path.lower().endswith(".fcbak"):
+            backup_path += ".fcbak"
+        if os.path.exists(backup_path):
+            raise FileExistsError("O arquivo de backup já existe.")
+        if self._vault_access_lock_fd is None and not self._acquire_vault_access_lock():
+            raise RuntimeError("Este cofre está aberto em outra instância.")
+        if not self.ensure_open():
+            raise RuntimeError("O cofre não está desbloqueado.")
+        if not self._safe_save_with_hmac():
+            raise RuntimeError("Não foi possível validar o KDBX atual antes do backup.")
+
+        auxiliary = {}
+        for name in (
+            "senha_mestre.txt",
+            "senha_mestre.txt.bak",
+            "config_cofre.txt",
+            "authentication_security.json",
+            "app_config.json",
+        ):
+            path = os.path.join(self.pasta_cofre, name)
+            if os.path.isfile(path):
+                if os.path.getsize(path) > 2 * 1024 * 1024:
+                    raise ValueError(f"Componente auxiliar excede o limite seguro: {name}")
+                with open(path, "rb") as file:
+                    auxiliary[name] = file.read()
+
+        store = SecureSecretStore()
+        totp_secret = store.get(SecureSecretStore.account("totp-secret", self.pasta_cofre))
+        security_key = store.get(
+            SecureSecretStore.account("security-state-hmac", self.pasta_cofre)
+        )
+        hmac_key = self._get_hmac_key()
+        result = create_package(
+            backup_path,
+            self.db_path,
+            self.db_path + ".hmac",
+            hmac_key,
+            recovery_password,
+            auxiliary,
+            totp_secret,
+            security_key,
+        )
+        system_logger.log(
+            "info",
+            "backup",
+            "Backup .fcbak criado e validado.",
+            {"size": result["size"], "destination": backup_path},
+        )
+        return result
+
+    def restore_unified_backup(
+        self,
+        backup_path: str,
+        recovery_password: str,
+        master_password: str,
+        totp_code: Optional[str] = None,
+    ) -> bool:
+        """Restaura um único pacote .fcbak de forma transacional."""
+        if not backup_path.lower().endswith(".fcbak"):
+            raise ValueError("Formato de backup incompatível; selecione um arquivo .fcbak.")
+        if self._vault_access_lock_fd is None and not self._acquire_vault_access_lock():
+            raise RuntimeError("Este cofre está aberto em outra instância.")
+        package = read_package(backup_path, recovery_password)
+        password_hash = package["files"].get("senha_mestre.txt")
+        if password_hash is None:
+            raise ValueError("O pacote não contém o hash da senha mestra.")
+        password_hash_text = password_hash.decode("utf-8").strip()
+        if password_hash_text.startswith("$argon2"):
+            try:
+                argon2.PasswordHasher().verify(password_hash_text, master_password)
+            except Exception as error:
+                raise ValueError("Senha mestra original incorreta.") from error
+        else:
+            legacy = hashlib.sha256(master_password.encode("utf-8")).hexdigest()
+            if not hmac.compare_digest(legacy, password_hash_text.lower()):
+                raise ValueError("Senha mestra original incorreta.")
+
+        totp_secret = package.get("totp_secret")
+        if totp_secret:
+            if not totp_code:
+                raise ValueError("Informe o código TOTP original.")
+            normalized = "".join(character for character in str(totp_code) if character.isdigit())
+            import pyotp
+            if len(normalized) != 6 or not pyotp.TOTP(totp_secret).verify(normalized, valid_window=1):
+                raise ValueError("Código TOTP original inválido.")
+
+        staging_directory = tempfile.mkdtemp(prefix=".forticore-fcbak-", dir=self.pasta_cofre)
+        staged = []
+        destinations = []
+        snapshots = {}
+        old_secrets = {}
+        try:
+            kdbx_destination = self.db_path
+            hmac_destination = self.db_path + ".hmac"
+            replacements = [
+                (package["kdbx"], kdbx_destination),
+                (package["kdbx_hmac"].encode("ascii"), hmac_destination),
+            ]
+            for name, content in package["files"].items():
+                replacements.append((content, os.path.join(self.pasta_cofre, name)))
+
+            for content, destination in replacements:
+                fd, staged_path = tempfile.mkstemp(
+                    dir=staging_directory,
+                    prefix=".restore-",
+                )
+                with os.fdopen(fd, "wb") as file:
+                    file.write(content)
+                    file.flush()
+                    os.fsync(file.fileno())
+                staged.append((staged_path, destination))
+                destinations.append(destination)
+
+            snapshots = {}
+            for destination in destinations:
+                if os.path.exists(destination):
+                    fd, snapshot = tempfile.mkstemp(dir=staging_directory)
+                    with os.fdopen(fd, "wb") as file:
+                        with open(destination, "rb") as source:
+                            shutil.copyfileobj(source, file)
+                        file.flush()
+                        os.fsync(file.fileno())
+                    snapshots[destination] = snapshot
+
+            store = SecureSecretStore()
+            old_secrets = {}
+            secret_updates = (
+                ("database-hmac", package["hmac_key"].hex()),
+                ("security-state-hmac", package.get("security_state_key")),
+                ("totp-secret", package.get("totp_secret")),
+                ("master-password-format", "argon2id"),
+            )
+            for name, value in secret_updates:
+                account = SecureSecretStore.account(name, self.pasta_cofre)
+                old_secrets[account] = store.get(account)
+
+            for staged_path, destination in staged:
+                os.replace(staged_path, destination)
+            for name, value in secret_updates:
+                if value:
+                    store.set(SecureSecretStore.account(name, self.pasta_cofre), value)
+
+            if not self._verify_database_integrity():
+                raise OSError("O cofre restaurado não passou na validação HMAC.")
+            system_logger.log("info", "recovery", "Backup .fcbak restaurado e validado.")
+            return True
+        except Exception as error:
+            for destination, snapshot in snapshots.items():
+                if os.path.exists(destination):
+                    os.unlink(destination)
+                os.replace(snapshot, destination)
+            try:
+                store = SecureSecretStore()
+                for account, old_value in old_secrets.items():
+                    if old_value:
+                        store.set(account, old_value)
+                    else:
+                        store.delete(account)
+            except Exception as rollback_error:
+                system_logger.log(
+                    "critical",
+                    "recovery",
+                    "Falha ao restaurar segredos após erro de recuperação.",
+                    repr(rollback_error),
+                )
+            system_logger.log("error", "recovery", "Falha ao restaurar backup.", repr(error))
+            raise
+        finally:
+            shutil.rmtree(staging_directory, ignore_errors=True)
+
     def backup_database(self, backup_path: str) -> bool:
         """Cria backup do banco de dados"""
         try:
+            if self._vault_access_lock_fd is None and not self._acquire_vault_access_lock():
+                self._notify("error", "Cofre já aberto", "Este cofre está aberto em outra instância.")
+                return False
             if not os.path.exists(self.db_path):
                 return False
 
@@ -1206,6 +1762,9 @@ class KeePassManager:
         """Restaura transacionalmente um pacote de recuperação completo."""
         snapshot_dir = None
         try:
+            if self._vault_access_lock_fd is None and not self._acquire_vault_access_lock():
+                self._notify("error", "Cofre já aberto", "Este cofre está aberto em outra instância.")
+                return False
             if not os.path.exists(backup_path):
                 self._notify("error", "Erro", "Arquivo de backup não encontrado!")
                 return False
@@ -1290,6 +1849,16 @@ class KeePassManager:
                 legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
                 if not hmac.compare_digest(legacy_hash, password_hash.lower()):
                     raise ValueError("Senha mestra original incorreta.")
+                password_hash = argon2.PasswordHasher(
+                    time_cost=3,
+                    memory_cost=65536,
+                    parallelism=4,
+                    hash_len=32,
+                    type=argon2.Type.ID,
+                ).hash(password)
+                package["files"]["senha_mestre.txt"] = base64.b64encode(
+                    password_hash.encode("utf-8")
+                ).decode("ascii")
 
             totp_secret = package.get("totp_secret")
             if totp_secret:
@@ -1526,6 +2095,7 @@ class KeePassManager:
 
         self.master_password = None
         self._pending_save = False
+        self._release_vault_access_lock()
 
         if not self._close_auth_session():
             save_succeeded = False
@@ -1660,7 +2230,7 @@ class KeePassManager:
                             timestamp = datetime.now().isoformat()
                             enhanced_notes = (
                                 f"{entry_data['notes']}\n\n--- Metadados ---\n"
-                                f"Criado: {timestamp}\nFortiCore Sentinel 1.0 Beta"
+                                f"Criado: {timestamp}\n{NAME} {VERSION}"
                             )
 
                             self.db.add_entry(
@@ -1793,7 +2363,7 @@ class KeePassManager:
                         timestamp = datetime.now().isoformat()
                         enhanced_notes = (
                             f"{entry_data['notes']}\n\n--- Metadados ---\n"
-                            f"Criado: {timestamp}\nFortiCore Sentinel 1.0 Beta"
+                            f"Criado: {timestamp}\n{NAME} {VERSION}"
                         )
 
                         self.db.add_entry(

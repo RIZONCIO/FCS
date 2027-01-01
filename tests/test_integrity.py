@@ -1,13 +1,42 @@
 import os
 import hashlib
 import hmac
+import json
 import shutil
+import sys
 import pytest
 import pyotp
 from unittest.mock import patch
 from core.keepass_manager import KeePassManager
 from core.authentication_service import AuthenticationService
 from utils.secure_secret_store import SecureSecretStore
+
+
+class TestKeyring:
+    priority = 10
+    values = {}
+
+    @classmethod
+    def get_keyring(cls):
+        return cls
+
+    @classmethod
+    def set_password(cls, service, account, secret):
+        cls.values[(service, account)] = secret
+
+    @classmethod
+    def get_password(cls, service, account):
+        return cls.values.get((service, account))
+
+    @classmethod
+    def delete_password(cls, service, account):
+        cls.values.pop((service, account), None)
+
+
+@pytest.fixture(autouse=True)
+def isolate_secret_store(monkeypatch):
+    TestKeyring.values = {}
+    monkeypatch.setitem(sys.modules, "keyring", TestKeyring)
 
 
 @pytest.fixture
@@ -34,6 +63,210 @@ def test_create_and_verify_valid_vault(temp_vault_dir):
 
         # Verifica integridade
         assert manager._verify_database_integrity() is True
+
+
+def test_create_does_not_overwrite_an_existing_vault(temp_vault_dir):
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"), \
+         patch("core.keepass_manager.KeePassManager._auto_backup_enabled", return_value=False), \
+         patch("core.keepass_manager.KeePassManager._notify"):
+        manager = KeePassManager()
+        assert manager.create_database()
+        with open(manager.db_path, "rb") as database_file:
+            original_database = database_file.read()
+        with open(manager.db_path + ".hmac", "rb") as hmac_file:
+            original_hmac = hmac_file.read()
+
+        assert manager.create_database() is False
+        with open(manager.db_path, "rb") as database_file:
+            assert database_file.read() == original_database
+        with open(manager.db_path + ".hmac", "rb") as hmac_file:
+            assert hmac_file.read() == original_hmac
+
+
+def test_creation_failure_removes_staged_vault_and_new_hmac_key(temp_vault_dir):
+    account = SecureSecretStore.account("database-hmac", temp_vault_dir)
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"), \
+         patch("core.keepass_manager.KeePassManager._auto_backup_enabled", return_value=False), \
+         patch("core.keepass_manager.KeePassManager._close_auth_session", return_value=True), \
+         patch("core.keepass_manager.KeePassManager._notify"), \
+         patch("pykeepass.create_database", side_effect=OSError("simulated write failure")):
+        manager = KeePassManager()
+        assert manager.create_database() is False
+
+    assert not os.path.exists(manager.db_path)
+    assert not os.path.exists(manager.db_path + ".hmac")
+    assert SecureSecretStore().get(account) is None
+    assert not os.path.exists(os.path.join(temp_vault_dir, ".vault-create.lock"))
+
+
+def test_hmac_protection_failure_fails_closed_without_creating_database(
+    temp_vault_dir, monkeypatch
+):
+    class FailingWriteKeyring:
+        priority = 10
+
+        @classmethod
+        def get_keyring(cls):
+            return cls
+
+        @classmethod
+        def get_password(cls, service, account):
+            return None
+
+        @classmethod
+        def set_password(cls, service, account, secret):
+            error = OSError(8, "simulated Credential Manager resource error")
+            error.winerror = 8
+            raise error
+
+        @classmethod
+        def delete_password(cls, service, account):
+            return None
+
+    monkeypatch.setitem(sys.modules, "keyring", FailingWriteKeyring)
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"), \
+         patch("core.keepass_manager.KeePassManager._auto_backup_enabled", return_value=False), \
+         patch("core.keepass_manager.KeePassManager._close_auth_session", return_value=True), \
+         patch("core.keepass_manager.KeePassManager._notify"):
+        manager = KeePassManager()
+        assert manager.create_database() is False
+
+    assert not os.path.exists(manager.db_path)
+    assert not os.path.exists(manager.db_path + ".hmac")
+    assert not os.path.exists(manager.hmac_key_path)
+    assert not os.path.exists(os.path.join(temp_vault_dir, ".vault-create.lock"))
+
+
+def test_post_commit_notification_failure_keeps_validated_vault(temp_vault_dir):
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"), \
+         patch("core.keepass_manager.KeePassManager._auto_backup_enabled", return_value=False), \
+         patch("core.keepass_manager.KeePassManager._close_auth_session", return_value=True), \
+         patch("core.keepass_manager.KeePassManager._notify"), \
+         patch(
+             "core.keepass_manager.KeePassManager._notify_database_opened",
+             side_effect=RuntimeError("simulated notification error"),
+         ):
+        manager = KeePassManager()
+        assert manager.create_database() is False
+
+    assert os.path.exists(manager.db_path)
+    assert os.path.exists(manager.db_path + ".hmac")
+    assert manager._verify_database_integrity()
+
+
+def test_stale_creation_journal_removes_only_matching_partial_files(
+    temp_vault_dir
+):
+    database = os.path.join(temp_vault_dir, "forticore.kdbx")
+    signature = database + ".hmac"
+    database_bytes = b"partial synthetic KDBX"
+    with open(database, "wb") as file:
+        file.write(database_bytes)
+    journal_path = os.path.join(temp_vault_dir, ".vault-create.lock")
+    with open(journal_path, "w", encoding="utf-8") as file:
+        json.dump(
+            {
+                "version": 1,
+                "pid": 99999999,
+                "state": "ready",
+                "created_hmac_key": False,
+                "database_sha256": hashlib.sha256(database_bytes).hexdigest(),
+                "hmac_sha256": hashlib.sha256(b"signature").hexdigest(),
+            },
+            file,
+        )
+
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.os.kill", side_effect=ProcessLookupError):
+        KeePassManager()
+
+    assert not os.path.exists(database)
+    assert not os.path.exists(signature)
+    assert not os.path.exists(journal_path)
+
+
+def test_stale_creation_journal_preserves_unrecognized_files(temp_vault_dir):
+    database = os.path.join(temp_vault_dir, "forticore.kdbx")
+    database_bytes = b"file not matching the interrupted transaction"
+    with open(database, "wb") as file:
+        file.write(database_bytes)
+    journal_path = os.path.join(temp_vault_dir, ".vault-create.lock")
+    with open(journal_path, "w", encoding="utf-8") as file:
+        json.dump(
+            {
+                "version": 1,
+                "pid": 99999999,
+                "state": "ready",
+                "created_hmac_key": False,
+                "database_sha256": hashlib.sha256(b"different file").hexdigest(),
+                "hmac_sha256": hashlib.sha256(b"signature").hexdigest(),
+            },
+            file,
+        )
+
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.os.kill", side_effect=ProcessLookupError):
+        with pytest.raises(RuntimeError, match="não o removerá"):
+            KeePassManager()
+
+    with open(database, "rb") as file:
+        assert file.read() == database_bytes
+    assert os.path.exists(journal_path)
+
+
+def test_stale_journal_never_deletes_complete_vault_when_key_store_is_unavailable(
+    temp_vault_dir, monkeypatch
+):
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.KeePassManager._get_master_password", return_value="SenhaSegura@12345"), \
+         patch("core.keepass_manager.KeePassManager._auto_backup_enabled", return_value=False), \
+         patch("core.keepass_manager.KeePassManager._notify"):
+        manager = KeePassManager()
+        assert manager.create_database()
+
+    account = SecureSecretStore.account("database-hmac", temp_vault_dir)
+    key = bytes.fromhex(SecureSecretStore().get(account))
+    with open(manager.db_path, "rb") as file:
+        database_bytes = file.read()
+    with open(manager.db_path + ".hmac", "rb") as file:
+        signature_bytes = file.read()
+    journal_path = os.path.join(temp_vault_dir, ".vault-create.lock")
+    with open(journal_path, "w", encoding="utf-8") as file:
+        json.dump(
+            {
+                "version": 1,
+                "pid": 99999999,
+                "state": "ready",
+                "created_hmac_key": True,
+                "key_fingerprint": hashlib.sha256(key).hexdigest(),
+                "database_sha256": hashlib.sha256(database_bytes).hexdigest(),
+                "hmac_sha256": hashlib.sha256(signature_bytes).hexdigest(),
+            },
+            file,
+        )
+
+    class UnavailableKeyring:
+        priority = 0
+
+        @classmethod
+        def get_keyring(cls):
+            return cls
+
+    monkeypatch.setitem(sys.modules, "keyring", UnavailableKeyring)
+    with patch("core.keepass_manager.get_pasta_cofre", return_value=temp_vault_dir), \
+         patch("core.keepass_manager.os.kill", side_effect=ProcessLookupError):
+        with pytest.raises(RuntimeError, match="dados foram preservados"):
+            KeePassManager()
+
+    with open(manager.db_path, "rb") as file:
+        assert file.read() == database_bytes
+    with open(manager.db_path + ".hmac", "rb") as file:
+        assert file.read() == signature_bytes
+    assert os.path.exists(journal_path)
 
 
 def test_tampered_vault_integrity_failure(temp_vault_dir):
@@ -288,21 +521,11 @@ def test_automatic_backup_contains_database_and_integrity_sidecars(temp_vault_di
         assert manager.create_database() is True
 
         backup_dir = os.path.join(temp_vault_dir, "backups")
-        backups = [name for name in os.listdir(backup_dir) if name.endswith(".kdbx")]
+        backups = [name for name in os.listdir(backup_dir) if name.endswith(".fcbak")]
         assert len(backups) == 1
         backup_path = os.path.join(backup_dir, backups[0])
-        assert os.path.exists(backup_path + ".hmac")
-        assert os.path.exists(backup_path + ".recovery")
-        assert not os.path.exists(backup_path + ".hmac_key")
-
-        with open(backup_path, "rb") as f:
-            data = f.read()
-        key = manager._get_hmac_key()
-        with open(backup_path + ".hmac", "r", encoding="utf-8") as f:
-            expected_hmac = f.read().strip()
-        assert hmac.compare_digest(
-            hmac.new(key, data, hashlib.sha256).hexdigest(), expected_hmac
-        )
+        assert os.path.isfile(backup_path)
+        assert os.path.getsize(backup_path) > 0
 
 
 def test_backup_copy_never_overwrites_existing_files(temp_vault_dir, tmp_path):

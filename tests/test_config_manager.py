@@ -16,6 +16,16 @@ def temp_config_dir(tmp_path):
     return str(config_dir)
 
 
+def test_saved_pt_pt_language_is_migrated_to_pt_br(temp_config_dir):
+    app_config = os.path.join(temp_config_dir, "app_config.json")
+    with open(app_config, "w", encoding="utf-8") as file:
+        json.dump({"language": "pt-PT"}, file)
+    with patch("utils.config_manager.get_pasta_cofre", return_value=temp_config_dir):
+        ConfigManager._instance = None
+        manager = ConfigManager.get_instance()
+        assert manager.get("language") == "pt-BR"
+
+
 def test_config_manager_defaults(temp_config_dir):
     """Testa carregamento de valores padrão"""
     with patch("utils.config_manager.get_pasta_cofre", return_value=temp_config_dir):

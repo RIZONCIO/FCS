@@ -29,6 +29,8 @@ from ui.qt.password_engine import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
     estimate_entropy,
+    estimate_brute_force_seconds,
+    format_brute_force_time,
     generate_password,
     strength_label,
 )
@@ -270,6 +272,10 @@ class PasswordGeneratorPage(QWidget):
         character_grid.addLayout(left_options)
         character_grid.addLayout(right_options)
         options_layout.addLayout(character_grid)
+        self.length.valueChanged.connect(lambda _value: self._refresh_estimate())
+        self.keyword.textChanged.connect(lambda _value: self._refresh_estimate())
+        for checkbox in self.character_options:
+            checkbox.toggled.connect(lambda _checked: self._refresh_estimate())
 
         self.save_button = AnimatedButton("Salvar esta senha no cofre")
         self.save_button.setObjectName("primaryButton")
@@ -300,6 +306,9 @@ class PasswordGeneratorPage(QWidget):
         self.current_entropy.setObjectName("monoValue")
         metrics_layout.addWidget(self.current_length)
         metrics_layout.addWidget(self.current_entropy)
+        self.current_brute_time = QLabel("Tempo estimado: disponível após gerar")
+        self.current_brute_time.setObjectName("monoValue")
+        metrics_layout.addWidget(self.current_brute_time)
         guidance_layout.addWidget(metrics)
 
         guidance_layout.addWidget(
@@ -341,6 +350,15 @@ class PasswordGeneratorPage(QWidget):
         self.entropy_explanation.setObjectName("mutedText")
         self.entropy_explanation.setWordWrap(True)
         guidance_layout.addWidget(self.entropy_explanation)
+        brute_explanation = QLabel(
+            "A estimativa usa tentativas médias de 2^(H-1) contra 10 bilhões "
+            "de verificações por segundo, representando um ataque offline "
+            "ilustrativo. Hardware, algoritmo, MFA, limites de tentativas e "
+            "proteções do serviço podem alterar muito o tempo real."
+        )
+        brute_explanation.setObjectName("mutedText")
+        brute_explanation.setWordWrap(True)
+        guidance_layout.addWidget(brute_explanation)
 
         nist_link = QPushButton("Fonte: NIST SP 800-63B-4 · Senhas")
         nist_link.setAccessibleName("Abrir orientação oficial NIST sobre senhas")
@@ -400,6 +418,27 @@ class PasswordGeneratorPage(QWidget):
             for option in self.character_options
         }
 
+    def _refresh_estimate(self):
+        options = self._selected_options()
+        try:
+            entropy = estimate_entropy(
+                self.length.value(),
+                keyword_length=len(self.keyword.text()),
+                **options,
+            )
+        except (TypeError, ValueError):
+            entropy = None
+        brute_seconds = estimate_brute_force_seconds(entropy)
+        self.current_length.setText(
+            f"Comprimento atual: {self.length.value()} caracteres"
+        )
+        self.current_entropy.setText(
+            f"Entropia estimada: {entropy:.1f} bits · somente parte aleatória"
+            if entropy is not None
+            else "Entropia estimada: indisponível"
+        )
+        self.current_brute_time.setText(format_brute_force_time(brute_seconds))
+
     def generate(self):
         options = self._selected_options()
         try:
@@ -437,6 +476,8 @@ class PasswordGeneratorPage(QWidget):
             if entropy is not None
             else "Entropia estimada: indisponível"
         )
+        brute_seconds = estimate_brute_force_seconds(entropy)
+        self.current_brute_time.setText(format_brute_force_time(brute_seconds))
         self.strength_detail.setText(
             "Estimativa teórica da parte aleatória; a palavra personalizada não "
             "contribui para os bits calculados."

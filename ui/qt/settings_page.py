@@ -1,5 +1,7 @@
 """Qt settings panel backed by the existing persistent ConfigManager.s"""
 
+import os
+
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -8,8 +10,11 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QFileDialog,
+    QInputDialog,
     QListWidget,
     QListWidgetItem,
+    QLineEdit,
     QMessageBox,
     QScrollArea,
     QSlider,
@@ -22,7 +27,9 @@ from PySide6.QtWidgets import (
 from ui.assets.icons import phosphor_icon
 from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton, StatusIndicator
+from ui.widgets.mascot_widget import MascotWidget
 from utils.sound_manager import SoundManager
+from utils.system_logger import system_logger
 from utils.translations import SUPPORTED_LANGUAGES, tr
 
 SETTING_CATEGORIES = (
@@ -31,6 +38,8 @@ SETTING_CATEGORIES = (
     ("Notificações", "bell", "Mensagens exibidas durante as operações."),
     ("Efeitos sonoros", "speaker-high", "Áudio local, volume e pré-visualização."),
     ("Comportamento", "sliders-horizontal", "Privacidade, bloqueio e ações padrão."),
+    ("Logs do Sistema", "file-text", "Consulte registros técnicos de funcionamento."),
+    ("Backup e Armazenamento", "database", "Escolha onde guardar um backup protegido."),
 )
 
 
@@ -67,6 +76,7 @@ class SettingsPage(QWidget):
         layout.setSpacing(12)
 
         heading_row = QHBoxLayout()
+        heading_row.addWidget(MascotWidget("security", size=48, parent=self))
         heading = QLabel("Configurações")
         heading.setObjectName("pageTitle")
         heading_row.addWidget(heading)
@@ -90,7 +100,8 @@ class SettingsPage(QWidget):
         body.setSpacing(12)
         self.category_panel = QFrame()
         self.category_panel.setObjectName("categoryPanel")
-        self.category_panel.setFixedWidth(190)
+        self.category_panel.setMinimumWidth(280)
+        self.category_panel.setMaximumWidth(280)
         category_layout = QVBoxLayout(self.category_panel)
         category_layout.setContentsMargins(10, 12, 10, 10)
         category_layout.setSpacing(8)
@@ -102,6 +113,9 @@ class SettingsPage(QWidget):
         self.category_list.setObjectName("settingsCategoryList")
         self.category_list.setAccessibleName("Categorias de configurações")
         self.category_list.setSpacing(3)
+        self.category_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         category_layout.addWidget(self.category_list, 1)
 
         local_note = QFrame()
@@ -132,6 +146,8 @@ class SettingsPage(QWidget):
         self._build_notifications_tab()
         self._build_sound_tab()
         self._build_behavior_tab()
+        self._build_logs_tab()
+        self._build_backup_tab()
         self.category_list.setCurrentRow(0)
 
     def _new_category(self, category_index):
@@ -246,12 +262,6 @@ class SettingsPage(QWidget):
         )
         form.addRow("Densidade e espaçamento:", self.density_combo)
         layout.addLayout(form)
-        layout.addWidget(
-            QLabel(
-                "A interface usa a paleta FortiCore, com fontes Geist e JetBrains Mono "
-                "e alternativas do sistema quando necessário."
-            )
-        )
         layout.addStretch(1)
 
     def _build_interface_tab(self):
@@ -457,6 +467,198 @@ class SettingsPage(QWidget):
         layout.addWidget(self.clear_search_check)
         layout.addStretch(1)
 
+    def _build_logs_tab(self):
+        layout = self._new_category(5)
+        layout.addWidget(QLabel(
+            "Consulte registros de funcionamento, avisos e erros do FortiCore. "
+            "Os arquivos ficam fora do diretório do cofre."
+        ))
+        from ui.qt.logs_dialog import LogsDialog
+
+        button = AnimatedButton("Visualizar Logs")
+        button.setIcon(phosphor_icon("file-text", COLORS["primary"]))
+        button.clicked.connect(lambda: LogsDialog(self).exec())
+        layout.addWidget(button)
+        layout.addStretch(1)
+
+    def _build_backup_tab(self):
+        layout = self._new_category(6)
+        layout.addWidget(QLabel(
+            "Escolha onde guardar seus backups e mantenha uma cópia protegida "
+            "do seu cofre para situações de perda ou troca de computador."
+        ))
+
+        destination_row = QHBoxLayout()
+        self.backup_destination_label = QLabel(
+            self.config_manager.get("backup_destination")
+            or "Nenhum destino configurado"
+        )
+        self.backup_destination_label.setWordWrap(True)
+        choose_button = AnimatedButton("Escolher destino")
+        choose_button.clicked.connect(self._choose_backup_destination)
+        destination_row.addWidget(self.backup_destination_label, 1)
+        destination_row.addWidget(choose_button)
+        layout.addLayout(destination_row)
+
+        actions = QHBoxLayout()
+        backup_button = AnimatedButton("Criar backup")
+        backup_button.clicked.connect(self._create_backup)
+        restore_button = AnimatedButton("Restaurar backup")
+        restore_button.clicked.connect(self._restore_backup)
+        actions.addWidget(backup_button)
+        actions.addWidget(restore_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        last_backup = QLabel()
+        last_backup.setObjectName("mutedText")
+        path = self.config_manager.get("last_backup_path", "")
+        date = self.config_manager.get("last_backup_date", "")
+        size = self.config_manager.get("last_backup_size", 0)
+        last_backup.setText(
+            f"Último backup: {path or 'nenhum'}"
+            + (f" · {date} · {size} bytes" if path else "")
+        )
+        last_backup.setWordWrap(True)
+        layout.addWidget(last_backup)
+        layout.addWidget(QLabel(
+            "Sem integração direta com serviços de nuvem. "
+            "Pastas sincronizadas por aplicativos oficiais podem ser usadas."
+        ))
+        layout.addStretch(1)
+
+    def _choose_backup_destination(self):
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Escolher destino do backup",
+            self.config_manager.get("backup_destination") or "",
+        )
+        if not path:
+            return
+        if not os.path.isdir(path):
+            self._show_error("Destino indisponível", "Selecione uma pasta válida.")
+            return
+        self.config_manager.set("backup_destination", path)
+        self.backup_destination_label.setText(path)
+
+    def _create_backup(self):
+        destination = self.config_manager.get("backup_destination", "")
+        if not destination:
+            destination = QFileDialog.getExistingDirectory(
+                self,
+                "Escolher destino do backup",
+            )
+            if not destination:
+                return
+            self.config_manager.set("backup_destination", destination)
+            self.backup_destination_label.setText(destination)
+        if not os.path.isdir(destination):
+            self._show_error("Destino indisponível", "O dispositivo ou pasta não está disponível.")
+            return
+
+        recovery_password, accepted = QInputDialog.getText(
+            self,
+            "Senha de recuperação",
+            "Defina uma senha de recuperação independente (mínimo 12 caracteres):",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted or len(recovery_password) < 12:
+            return
+        confirmation, accepted = QInputDialog.getText(
+            self,
+            "Confirmar senha",
+            "Repita a senha de recuperação:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted or confirmation != recovery_password:
+            QMessageBox.warning(self, "Senha inválida", "As senhas de recuperação não coincidem.")
+            return
+
+        from datetime import datetime
+        filename = f"forticore-{datetime.now().strftime('%Y%m%d-%H%M%S')}.fcbak"
+        path = os.path.join(destination, filename)
+        manager = getattr(self.main_window, "keepass_manager", None)
+        if manager is None:
+            self._show_error("Backup indisponível", "O cofre não está disponível.")
+            return
+        try:
+            result = manager.create_unified_backup(path, recovery_password)
+            self.config_manager.update({
+                "last_backup_path": path,
+                "last_backup_date": datetime.now().isoformat(timespec="seconds"),
+                "last_backup_size": result["size"],
+            })
+            QMessageBox.information(
+                self,
+                "Backup concluído",
+                f"O backup foi criado e validado:\n{path}\nTamanho: {result['size']} bytes",
+            )
+        except Exception as error:
+            system_logger.log("error", "backup", "Falha ao criar backup.", repr(error))
+            self._show_error("Falha no backup", str(error))
+
+    def _restore_backup(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Selecionar backup",
+            "",
+            "FortiCore Backup (*.fcbak);;Backup legado (*.kdbx)",
+        )
+        if not path:
+            return
+        recovery_password = None
+        if path.lower().endswith(".fcbak"):
+            recovery_password, accepted = QInputDialog.getText(
+                self,
+                "Senha de recuperação",
+                "Senha usada para proteger o arquivo:",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted:
+                return
+        master_password, accepted = QInputDialog.getText(
+            self,
+            "Senha mestra original",
+            "Informe a senha mestra do cofre restaurado:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return
+        totp_code, accepted = QInputDialog.getText(
+            self,
+            "Segundo fator",
+            "Código TOTP original (opcional se não estiver configurado):",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return
+        manager = getattr(self.main_window, "keepass_manager", None)
+        if manager is None:
+            self._show_error("Restauro indisponível", "O gerenciador do cofre não está disponível.")
+            return
+        try:
+            if path.lower().endswith(".fcbak"):
+                manager.restore_unified_backup(
+                    path,
+                    recovery_password,
+                    master_password,
+                    totp_code or None,
+                )
+            else:
+                manager.restore_database(
+                    path,
+                    master_password=master_password,
+                    totp_code=totp_code or None,
+                )
+            QMessageBox.information(
+                self,
+                "Restauração concluída",
+                "O backup foi autenticado e restaurado com sucesso.",
+            )
+        except Exception as error:
+            system_logger.log("error", "recovery", "Falha ao restaurar backup.", repr(error))
+            self._show_error("Falha na restauração", str(error))
+
     def _checkbox(self, label, key, default, apply=None):
         checkbox = QCheckBox(label)
         checkbox.setChecked(self.config_manager.get(key, default))
@@ -478,6 +680,8 @@ class SettingsPage(QWidget):
             "notifications",
             "sound_effects",
             "behavior",
+            "logs",
+            "backup",
         )
         for index, key in enumerate(category_keys):
             item = self.category_list.item(index)

@@ -1,5 +1,7 @@
 import queue
 
+import pytest
+pytest.importorskip("ui.components.startup_splash", reason="Componente Tkinter legado removido na migracao PySide6")
 from ui.components.startup_splash import StartupSplash
 
 

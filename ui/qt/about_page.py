@@ -1,4 +1,4 @@
-"""Compact About page for the FortiCore Qt interface."""
+"""About page for the FortiCore Qt interface."""
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (
 
 from ui.assets.icons import phosphor_icon
 from ui.theme.tokens import COLORS
+from ui.widgets.mascot_widget import MascotWidget
+from utils.version import DISPLAY_VERSION, NAME
 
-
-FORTICORE_VERSION = "1.0 Beta"
 FORTICORE_GITHUB = "https://github.com/RIZONCIO/GGS"
 FORTICORE_OFFICIAL_SITE = None
 
@@ -28,9 +28,14 @@ class AboutPage(QWidget):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(12)
+        heading_row.addWidget(MascotWidget("security", size=48, parent=self))
         heading = QLabel("Sobre")
         heading.setObjectName("pageTitle")
-        layout.addWidget(heading)
+        heading_row.addWidget(heading)
+        heading_row.addStretch(1)
+        layout.addLayout(heading_row)
 
         card = QFrame()
         card.setObjectName("panelCard")
@@ -38,29 +43,54 @@ class AboutPage(QWidget):
         card_layout.setContentsMargins(18, 16, 18, 16)
         card_layout.setSpacing(10)
 
-        name = QLabel("FortiCore")
+        name = QLabel(NAME)
         name.setObjectName("sectionTitle")
         card_layout.addWidget(name)
-        card_layout.addWidget(
-            QLabel(
-                "Aplicativo local para gerenciamento seguro de senhas, cofres "
-                "KeePass e dados pessoais, com recursos de privacidade e segurança."
-            )
+        summary = QLabel(
+            "Aplicação local para organizar informações pessoais e proteger "
+            "senhas, credenciais, arquivos e mídias sob o controle do usuário."
         )
+        summary.setWordWrap(True)
+        card_layout.addWidget(summary)
 
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         grid.addWidget(QLabel("Versão instalada:"), 0, 0)
-        grid.addWidget(QLabel(FORTICORE_VERSION), 0, 1)
-        grid.addWidget(QLabel("Responsáveis:"), 1, 0)
-        grid.addWidget(
-            QLabel("Identificação oficial ainda não configurada."),
-            1,
-            1,
-        )
+        grid.addWidget(QLabel(DISPLAY_VERSION), 0, 1)
         grid.addWidget(QLabel("Licença:"), 2, 0)
         grid.addWidget(QLabel("MIT"), 2, 1)
         card_layout.addLayout(grid)
+
+        sections = (
+            (
+                "Sobre o projeto",
+                "O FortiCore foi criado para ajudar no gerenciamento local de dados "
+                "pessoais, sem transformar o usuário em dependente de um serviço externo. "
+                "Privacidade significa manter controle sobre os dados armazenados e "
+                "reconhecer os limites das proteções oferecidas.",
+            ),
+            (
+                "Funcionalidades",
+                "Cofre de senhas, organização de credenciais e arquivos, fotos e mídias "
+                "protegidas, gerador de senhas, contatos, autenticação multifator, "
+                "auditoria do ambiente, backup criptografado e recuperação.",
+            ),
+            (
+                "Proteção técnica",
+                "Os dados podem ser protegidos por criptografia, assinatura de integridade "
+                "e autenticação da aplicação. A interface não promete segurança absoluta: "
+                "backup, atualizações, proteção da conta Windows e boas práticas continuam "
+                "necessários.",
+            ),
+        )
+        for title, detail in sections:
+            section = QLabel(title)
+            section.setObjectName("sectionTitle")
+            card_layout.addWidget(section)
+            description = QLabel(detail)
+            description.setObjectName("mutedText")
+            description.setWordWrap(True)
+            card_layout.addWidget(description)
 
         links = QHBoxLayout()
         github = QPushButton("Abrir repositório no GitHub")

@@ -81,4 +81,4 @@ def test_user_data_path_resolution_does_not_spawn_console_processes(tmp_path):
     ):
         vault_directory = Path(caminhos.get_pasta_cofre())
 
-    assert vault_directory == local_app_data / "FortiCoreSentinel" / "Cofre"
+    assert vault_directory == local_app_data / "FortiCore Sentinel" / "Vault176235"

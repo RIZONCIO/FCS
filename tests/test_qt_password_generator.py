@@ -117,6 +117,16 @@ def test_entropy_bands_have_explicit_thresholds(entropy, expected):
     assert password_engine.strength_label(entropy) == expected
 
 
+def test_brute_force_estimate_uses_average_search_and_large_values():
+    assert password_engine.estimate_brute_force_seconds(40) == pytest.approx(
+        (2.0 ** 39) / 10_000_000_000
+    )
+    assert "Tempo estimado" in password_engine.format_brute_force_time(
+        password_engine.estimate_brute_force_seconds(40)
+    )
+    assert "milhões" not in password_engine.format_brute_force_time(float("inf"))
+
+
 def test_generator_page_defaults_to_20_characters_and_masks_password(application):
     page = PasswordGeneratorPage(MemoryConfig())
 

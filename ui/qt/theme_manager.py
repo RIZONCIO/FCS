@@ -31,6 +31,7 @@ def stylesheet_for(
         **{name.upper(): value for name, value in COLORS.items()},
         "UI_FONT": FontManager.ui_family(),
         "MONO_FONT": FontManager.mono_family(),
+        "ASSET_ROOT": (application_root() / "ui" / "assets").as_posix(),
         "FONT_SIZE": str(FONT_SIZES[font_size]),
         "VERTICAL_PADDING": str(DENSITY_SPACING[density]),
     }

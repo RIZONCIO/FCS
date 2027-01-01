@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+pytest.importorskip("ui.components.scrollable_frame", reason="Componente Tkinter legado removido na migracao PySide6")
 import ttkbootstrap as ttkb
 
 from ui.components.scrollable_frame import ScrollableFrame

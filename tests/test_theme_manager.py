@@ -4,6 +4,7 @@ Testes unitários para o gerenciador de temas Windows 7 Aero (ThemeManager)
 
 import os
 import pytest
+pytest.importorskip("ui.theme_manager", reason="Gerenciador Tkinter legado removido na migracao PySide6")
 from unittest.mock import patch, MagicMock
 from ui.theme_manager import (
     ThemeManager,

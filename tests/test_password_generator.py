@@ -1,6 +1,8 @@
 import string
 import pytest
 from unittest.mock import MagicMock
+
+pytest.importorskip("assets", reason="Suite Tkinter legado removida na migracao PySide6")
 import assets.gerador_de_senha as asset_gen
 
 

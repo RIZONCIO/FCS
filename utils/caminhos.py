@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 USER_DATA_DIRECTORY_NAME = "FortiCoreSentinel"
+VAULT_DIRECTORY_NAME = "Vault176235"
 
 
 def is_installed_application() -> bool:
@@ -49,11 +50,11 @@ def get_legacy_vault_directory() -> Path:
 
 
 def get_personal_data_root() -> Path:
-    return get_local_app_data() / USER_DATA_DIRECTORY_NAME
+    return get_local_app_data() / "FortiCore Sentinel"
 
 
 def get_vault_directory() -> Path:
-    return get_personal_data_root() / "Cofre"
+    return get_personal_data_root() / VAULT_DIRECTORY_NAME
 
 
 def get_install_directory() -> Path:
@@ -84,31 +85,23 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
         return True
     destination.mkdir(parents=True, exist_ok=True)
     marker = destination / "migration.json"
-    backup_directory = destination / ".migration-backup"
-    if not backup_directory.exists():
-        try:
-            shutil.copytree(source, backup_directory, dirs_exist_ok=False)
-        except Exception:
-            try:
-                marker.write_text(
-                    json.dumps({"status": "failed", "reason": "backup_creation_failed"}, indent=2),
-                    encoding="utf-8",
-                )
-            except OSError:
-                pass
-            return False
     if marker.exists():
         try:
             marker_data = json.loads(marker.read_text(encoding="utf-8"))
             if marker_data.get("status") == "completed":
-                return True
+                if _validate_vault_components(destination):
+                    return True
         except (OSError, json.JSONDecodeError):
             pass
 
     copied: list[tuple[str, str]] = []
+    created_accounts: list[str] = []
+    store = None
     try:
         source_database = source / "forticore.kdbx"
         source_hmac = source / "forticore.kdbx.hmac"
+        if source_hmac.exists() and not source_database.exists():
+            raise ValueError("A assinatura HMAC antiga não possui um KDBX correspondente.")
         if source_database.exists():
             if not source_database.is_file() or source_database.stat().st_size == 0:
                 raise ValueError("Arquivo KDBX antigo inválido ou vazio.")
@@ -119,6 +112,12 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
                 raise ValueError("Assinatura HMAC antiga inválida.")
 
         for name in SENSITIVE_NAMES:
+            if name in {
+                ".hmac_key",
+                ".authentication_security.key",
+                "chave_2fa.txt",
+            }:
+                continue
             source_file = source / name
             destination_file = destination / name
             if not source_file.is_file():
@@ -159,6 +158,35 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
         else:
             try:
                 store = SecureSecretStore()
+
+                def store_migrated_secret(account: str, secret: str) -> None:
+                    existing = store.get(account)
+                    if existing is not None:
+                        if existing != secret:
+                            raise SecureSecretStoreError(
+                                "O destino já possui um segredo protegido diferente."
+                            )
+                        return
+                    store.set(account, secret)
+                    if store.get(account) != secret:
+                        raise SecureSecretStoreError(
+                            "O segredo migrado não pôde ser validado."
+                        )
+                    created_accounts.append(account)
+
+                def migrate_legacy_key(name: str, namespace: str) -> None:
+                    account = SecureSecretStore.account(namespace, str(destination))
+                    for key_file in (source / name, destination / name):
+                        if not key_file.is_file():
+                            continue
+                        raw_key = key_file.read_bytes()
+                        key_hex = _legacy_key_hex(raw_key)
+                        if not key_hex or len(bytes.fromhex(key_hex)) < 32:
+                            raise ValueError(f"A chave legada {name} está inválida.")
+                        store_migrated_secret(account, key_hex)
+                        if key_file.parent == destination:
+                            key_file.unlink()
+
                 for namespace in (
                     "database-hmac",
                     "security-state-hmac",
@@ -169,119 +197,35 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
                     new_account = SecureSecretStore.account(namespace, str(destination))
                     secret = store.get(old_account)
                     if secret:
-                        store.set(new_account, secret)
+                        store_migrated_secret(new_account, secret)
 
-                legacy_hmac_key = destination / ".hmac_key"
-                if legacy_hmac_key.is_file():
-                    raw_key = legacy_hmac_key.read_bytes()
-                    if len(raw_key) == 64:
-                        try:
-                            key_hex = raw_key.decode("ascii").strip()
-                            bytes.fromhex(key_hex)
-                        except ValueError:
-                            key_hex = ""
-                    elif len(raw_key) >= 32:
-                        key_hex = raw_key.hex()
-                    else:
-                        key_hex = ""
-                    if key_hex:
-                        store.set(
-                            SecureSecretStore.account("database-hmac", str(destination)),
-                            key_hex,
-                        )
-                    legacy_hmac_key.unlink()
-
-                legacy_security_key = destination / ".authentication_security.key"
-                if legacy_security_key.is_file():
-                    raw_key = legacy_security_key.read_bytes()
-                    if len(raw_key) == 64:
-                        try:
-                            key_hex = raw_key.decode("ascii").strip()
-                            bytes.fromhex(key_hex)
-                        except ValueError:
-                            key_hex = ""
-                    elif len(raw_key) >= 32:
-                        key_hex = raw_key.hex()
-                    else:
-                        key_hex = ""
-                    if key_hex:
-                        store.set(
-                            SecureSecretStore.account(
-                                "security-state-hmac", str(destination)
-                            ),
-                            key_hex,
-                        )
-                    legacy_security_key.unlink()
-
-                legacy_totp = destination / "chave_2fa.txt"
-                if legacy_totp.is_file():
+                migrate_legacy_key(".hmac_key", "database-hmac")
+                migrate_legacy_key(
+                    ".authentication_security.key", "security-state-hmac"
+                )
+                for legacy_totp in (
+                    source / "chave_2fa.txt",
+                    destination / "chave_2fa.txt",
+                ):
+                    if not legacy_totp.is_file():
+                        continue
                     secret = legacy_totp.read_text(encoding="ascii").strip()
-                    if secret:
-                        store.set(
-                            SecureSecretStore.account("totp-secret", str(destination)),
-                            secret,
-                        )
-                    legacy_totp.unlink()
-            except SecureSecretStoreError:
-                pass
-
-        destination_database = destination / "forticore.kdbx"
-        destination_hmac = destination / "forticore.kdbx.hmac"
-        if destination_database.exists():
-            key = None
-            try:
-                from utils.secure_secret_store import SecureSecretStore
-
-                protected = SecureSecretStore().get(
-                    SecureSecretStore.account("database-hmac", str(destination))
-                )
-                if protected:
-                    key = bytes.fromhex(protected)
-            except Exception:
-                key = None
-            if key is None:
-                key_file = destination / ".hmac_key"
-                if key_file.exists():
-                    key = key_file.read_bytes()
-            if key is None or len(key) < 32:
-                raise ValueError("Chave HMAC não pôde ser validada durante a migração.")
-            import hashlib
-            import hmac
-
-            expected = destination_hmac.read_text(encoding="utf-8").strip()
-            calculated = hmac.new(
-                key,
-                destination_database.read_bytes(),
-                hashlib.sha256,
-            ).hexdigest()
-            if not hmac.compare_digest(calculated, expected):
-                raise ValueError("Cofre migrado falhou na verificação HMAC.")
-
-            required_authentication_files = (
-                "senha_mestre.txt",
-                "authentication_security.json",
-            )
-            missing_authentication_files = [
-                name
-                for name in required_authentication_files
-                if not (destination / name).is_file()
-            ]
-            if missing_authentication_files:
-                raise ValueError(
-                    "Componentes de autenticação ausentes na instalação antiga."
-                )
-            try:
-                from core.security_state import SecurityState
-
-                security_state = SecurityState(str(destination))
-                if not security_state.integrity_valid:
-                    raise ValueError(
-                        "Estado de autenticação migrado falhou na validação."
+                    if not secret:
+                        raise ValueError("O segredo TOTP legado está vazio.")
+                    account = SecureSecretStore.account(
+                        "totp-secret", str(destination)
                     )
-            except (ImportError, OSError, ValueError, RuntimeError) as error:
-                raise ValueError(
-                    "Estado de autenticação não pôde ser validado durante a migração."
-                ) from error
+                    store_migrated_secret(account, secret)
+                    if legacy_totp.parent == destination:
+                        legacy_totp.unlink()
+            except SecureSecretStoreError as error:
+                print(
+                    "Falha ao proteger segredos da migração "
+                    f"({type(error).__name__})."
+                )
+
+        if not _validate_vault_components(destination):
+            raise ValueError("Os componentes migrados não passaram na validação.")
 
         marker_temp = destination / ".migration.tmp"
         marker_temp.write_text(
@@ -299,11 +243,28 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
         )
         os.replace(marker_temp, marker)
         return True
-    except Exception:
+    except Exception as error:
+        for account in reversed(created_accounts):
+            try:
+                store.delete(account)
+            except Exception as cleanup_error:
+                print(
+                    "Falha ao remover segredo parcialmente migrado "
+                    f"({type(cleanup_error).__name__})."
+                )
+        for _source_file, destination_file in reversed(copied):
+            try:
+                Path(destination_file).unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(
+                    "Falha ao remover cópia parcial de migração "
+                    f"({type(cleanup_error).__name__})."
+                )
         marker.write_text(
             json.dumps(
                 {
                     "status": "failed",
+                    "reason": type(error).__name__,
                     "source": str(source),
                     "destination": str(destination),
                     "copied_files": len(copied),
@@ -317,13 +278,96 @@ def migrate_legacy_directory(source: Path, destination: Path) -> bool:
 
 
 def get_pasta_cofre() -> str:
-    root = get_personal_data_root()
-    root.mkdir(parents=True, exist_ok=True)
     vault_directory = get_vault_directory()
+    candidates = _legacy_vault_directories(vault_directory)
+    for legacy in candidates:
+        if not _contains_legacy_data(legacy):
+            continue
+        if not migrate_legacy_directory(legacy, vault_directory):
+            raise OSError(
+                "A migração do cofre existente falhou; os dados de origem foram "
+                "preservados e um cofre vazio não será criado."
+            )
+
     vault_directory.mkdir(parents=True, exist_ok=True)
-
-    legacy = get_legacy_vault_directory()
-    if legacy.exists():
-        migrate_legacy_directory(legacy, vault_directory)
-
     return str(vault_directory)
+
+
+def _legacy_vault_directories(destination: Path) -> list[Path]:
+    local_app_data = get_local_app_data()
+    candidates = (
+        get_legacy_vault_directory(),
+        local_app_data / USER_DATA_DIRECTORY_NAME / "Cofre",
+        local_app_data / USER_DATA_DIRECTORY_NAME / VAULT_DIRECTORY_NAME,
+        local_app_data / "FortiCore Sentinel" / "Cofre",
+        Path.cwd() / "cofre",
+        get_install_directory() / "cofre",
+    )
+    unique = []
+    seen = {destination.resolve()}
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return unique
+
+
+def _contains_legacy_data(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    for name in SENSITIVE_NAMES:
+        if (directory / name).is_file():
+            return True
+    return any(
+        (directory / name).is_dir()
+        for name in ("backups", "environment_reports", "exports")
+    )
+
+
+def _legacy_key_hex(raw_key: bytes) -> str:
+    try:
+        key_text = raw_key.decode("ascii").strip()
+        if len(key_text) >= 64:
+            decoded = bytes.fromhex(key_text)
+            if len(decoded) >= 32:
+                return decoded.hex()
+    except (UnicodeDecodeError, ValueError):
+        pass
+    return raw_key.hex() if len(raw_key) >= 32 else ""
+
+
+def _validate_vault_components(directory: Path) -> bool:
+    database = directory / "forticore.kdbx"
+    signature = directory / "forticore.kdbx.hmac"
+    if not database.exists():
+        return not signature.exists()
+    if not database.is_file() or not signature.is_file():
+        return False
+    try:
+        from utils.secure_secret_store import SecureSecretStore
+
+        protected = SecureSecretStore().get(
+            SecureSecretStore.account("database-hmac", str(directory))
+        )
+        key = bytes.fromhex(protected) if protected else None
+        if key is None or len(key) < 32 or (directory / ".hmac_key").exists():
+            return False
+        import hashlib
+        import hmac
+
+        expected = signature.read_text(encoding="utf-8").strip()
+        actual = hmac.new(key, database.read_bytes(), hashlib.sha256).hexdigest()
+        if len(expected) != 64 or not hmac.compare_digest(actual, expected):
+            return False
+
+        if not (directory / "senha_mestre.txt").is_file():
+            return False
+        if not (directory / "authentication_security.json").is_file():
+            return False
+        from core.security_state import SecurityState
+
+        state = SecurityState(str(directory))
+        return state.integrity_valid
+    except (OSError, ValueError, RuntimeError):
+        return False

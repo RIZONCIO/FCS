@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from ui.assets.icons import phosphor_icon
 from ui.theme.tokens import COLORS
 from ui.widgets.animated import AnimatedButton
+from ui.widgets.mascot_widget import MascotWidget
 from utils.hibp_client import (
     CredentialStoreUnavailable,
     HibpBreachResult,
@@ -38,6 +39,7 @@ from utils.xposedornot_client import (
 )
 from core.environment_inspector.coordinator import EnvironmentInspector
 from core.environment_inspector.report_manager import EnvironmentReportManager, ReportStorageError
+from utils.version import VERSION
 
 HIBP_API_KEY_URL = "https://haveibeenpwned.com/API/Key"
 HIBP_API_DOCUMENTATION_URL = "https://haveibeenpwned.com/API/v3"
@@ -161,9 +163,14 @@ class SecurityPage(QWidget):
         self.content_scroll.setWidget(content)
         layout.addWidget(self.content_scroll, 1)
 
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(12)
+        heading_row.addWidget(MascotWidget("security", size=48, parent=content))
         heading = QLabel("Segurança")
         heading.setObjectName("pageTitle")
-        content_layout.addWidget(heading)
+        heading_row.addWidget(heading)
+        heading_row.addStretch(1)
+        content_layout.addLayout(heading_row)
 
         status_group = QGroupBox("Estado local de segurança")
         status_layout = QVBoxLayout(status_group)
@@ -199,7 +206,7 @@ class SecurityPage(QWidget):
         self._refresh_hibp_local_state()
 
     def _build_environment_inspector_panel(self, parent_layout):
-        group = QGroupBox("Environment Inspector")
+        group = QGroupBox("Inspetor de ambiente")
         layout = QVBoxLayout(group)
         explanation = QLabel(
             "Auditoria somente leitura do ambiente Windows. "
@@ -214,6 +221,7 @@ class SecurityPage(QWidget):
         self.inspector_progress = QProgressBar()
         self.inspector_progress.setRange(0, 100)
         self.inspector_progress.setValue(0)
+        self.inspector_progress.setVisible(False)
         layout.addWidget(self.inspector_progress)
         self.inspector_current = QLabel("")
         layout.addWidget(self.inspector_current)
@@ -248,7 +256,7 @@ class SecurityPage(QWidget):
         inspector_root = str(__import__("pathlib").Path(root).parent)
         self._inspector = EnvironmentInspector(
             root=inspector_root,
-            forticore_version="1.0 Beta",
+            forticore_version=VERSION,
         )
         self._inspector_report = None
         self._inspector_worker = _InspectorWorker(self._inspector)
@@ -259,6 +267,7 @@ class SecurityPage(QWidget):
         self.inspector_start.setEnabled(False)
         self.inspector_cancel.setEnabled(True)
         self.inspector_progress.setValue(0)
+        self.inspector_progress.setVisible(True)
         self._thread_pool.start(self._inspector_worker)
 
     def cancel_environment_inspection(self):
@@ -277,6 +286,7 @@ class SecurityPage(QWidget):
         self.inspector_start.setEnabled(True)
         self.inspector_cancel.setEnabled(False)
         self.inspector_progress.setValue(100)
+        self.inspector_progress.setVisible(False)
         self.inspector_status.setText(f"Resultado geral: {report.overall_risk.value}")
         lines = [
             f"Data: {report.generated_at}",
@@ -321,6 +331,7 @@ class SecurityPage(QWidget):
         self.inspector_start.setEnabled(True)
         self.inspector_cancel.setEnabled(False)
         self.inspector_status.setText("Análise inconclusiva")
+        self.inspector_progress.setVisible(False)
         self.inspector_result.setPlainText(
             "A análise terminou com uma falha controlada "
             f"({error_name}). Nenhuma configuração foi alterada."
@@ -351,7 +362,10 @@ class SecurityPage(QWidget):
             phosphor_icon("magnifying-glass", COLORS["white"])
         )
         self.check_email_button.clicked.connect(self._confirm_email_check)
-        layout.addWidget(self.check_email_button)
+        email_action = QHBoxLayout()
+        email_action.addWidget(self.check_email_button)
+        email_action.addStretch(1)
+        layout.addLayout(email_action)
 
         privacy = QLabel(
             "Privacidade: o endereço normalizado é enviado por HTTPS ao "
@@ -492,33 +506,38 @@ class SecurityPage(QWidget):
 
     def refresh(self):
         unlocked = not self.manager.is_database_locked()
+        database_exists = self.manager.database_exists()
         self.session.setText(
             "Ativa" if self.authentication.session_active and unlocked else "Encerrada"
         )
-        if not self.manager.database_exists():
+        if not database_exists:
             self.integrity.setText("Ainda não há cofre para verificar")
         else:
             self.integrity.setText(
                 "Verificada" if self.manager._verify_database_integrity() else "Falha"
             )
-        hash_status = self.authentication.password_hash_status()
-        self.password_hash.setText(
-            {
-                "argon2id": "Argon2id configurado",
-                "legacy_sha256": "SHA-256 legado; será migrado ao autenticar",
-                "missing": "Não configurado",
-                "unreadable": "Arquivo inacessível",
-                "invalid": "Formato inválido",
-            }.get(hash_status, "Estado desconhecido")
-        )
-        totp_status = self.authentication.totp_status()
-        self.totp.setText(
-            {
-                "configured": "Configurado",
-                "missing": "Não configurado",
-                "invalid": "Chave inválida",
-            }.get(totp_status, "Estado desconhecido")
-        )
+        if not database_exists:
+            self.password_hash.setText("Sem cofre instalado")
+            self.totp.setText("Sem cofre instalado")
+        else:
+            hash_status = self.authentication.password_hash_status()
+            self.password_hash.setText(
+                {
+                    "argon2id": "Argon2id configurado",
+                    "legacy_sha256": "SHA-256 legado; será migrado ao autenticar",
+                    "missing": "Não configurado",
+                    "unreadable": "Arquivo inacessível",
+                    "invalid": "Formato inválido",
+                }.get(hash_status, "Estado desconhecido")
+            )
+            totp_status = self.authentication.totp_status()
+            self.totp.setText(
+                {
+                    "configured": "Configurado",
+                    "missing": "Não configurado",
+                    "invalid": "Chave inválida",
+                }.get(totp_status, "Estado desconhecido")
+            )
         if not unlocked:
             self.kdf.setText("Disponível após desbloquear")
         else:

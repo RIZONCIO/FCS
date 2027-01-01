@@ -4,7 +4,6 @@ from __future__ import annotations
 
 SUPPORTED_LANGUAGES = (
     ("pt-BR", "Português (Brasil)"),
-    ("pt-PT", "Português (Portugal)"),
     ("en", "English"),
     ("es", "Español"),
     ("ru", "Русский"),
@@ -13,7 +12,6 @@ SUPPORTED_LANGUAGES = (
 
 _TRANSLATIONS = {
     "pt-BR": {},
-    "pt-PT": {},
     "en": {
         "settings": "Settings",
         "appearance": "Appearance",
@@ -86,32 +84,6 @@ _TRANSLATIONS = {
 }
 
 
-_PT_PT_OVERRIDES = {
-    "settings": "Definições",
-    "appearance": "Aspeto",
-    "interface": "Interface",
-    "notifications": "Notificações",
-    "sound_effects": "Efeitos sonoros",
-    "behavior": "Comportamento",
-    "language": "Idioma",
-    "about": "Acerca",
-    "security": "Segurança",
-    "vault": "Palavras-passe",
-    "images": "Fotografias e multimédia",
-    "password": "Gerador",
-    "contacts": "Contactos",
-    "status_ready": "FortiCore Sentinel pronto.",
-    "status_local": "Armazenamento local · sem sincronização na nuvem",
-    "confirm_exit": "Confirmar antes de fechar a aplicação",
-    "font_normal": "Normal",
-    "font_large": "Grande",
-    "density_compact": "Compacta",
-    "density_normal": "Normal",
-    "density_comfortable": "Confortável",
-}
-_TRANSLATIONS["pt-PT"].update(_PT_PT_OVERRIDES)
-
-
 _PT_BR_FALLBACK = {
     "settings": "Configurações",
     "appearance": "Aparência",
@@ -140,6 +112,10 @@ _TRANSLATIONS["pt-BR"].update(_PT_BR_FALLBACK)
 
 def current_language(config_manager) -> str:
     language = config_manager.get("language", "pt-BR")
+    if language == "pt-PT":
+        if hasattr(config_manager, "set"):
+            config_manager.set("language", "pt-BR")
+        return "pt-BR"
     return language if language in dict(SUPPORTED_LANGUAGES) else "pt-BR"
 
 
@@ -162,7 +138,7 @@ def translate_text(config_manager, text: str) -> str:
     # Normalize text previously produced by another language back to Portuguese
     # before applying the selected language. This makes live language switches
     # reversible instead of leaving labels in the previous language.
-    for other_language in ("en", "es", "ru", "pt-PT"):
+    for other_language in ("en", "es", "ru"):
         reverse = _PHRASES.get(other_language, {})
         for source in sorted(reverse, key=len, reverse=True):
             target = reverse[source]
@@ -275,6 +251,7 @@ _PHRASES = {
         "Segurança": "Security",
         "Senhas": "Passwords",
         "Fotos & Mídias": "Photos & Media",
+        "Fotos && Mídias": "Photos & Media",
         "Gerador": "Generator",
         "Contatos": "Contacts",
         "Catálogo Telefônico": "Phone catalog",
@@ -428,6 +405,7 @@ _PHRASES = {
         "Segurança": "Seguridad",
         "Senhas": "Contraseñas",
         "Fotos & Mídias": "Fotos y multimedia",
+        "Fotos && Mídias": "Fotos y multimedia",
         "Gerador": "Generador",
         "Contatos": "Contactos",
         "Catálogo Telefônico": "Catálogo telefónico",
@@ -482,6 +460,7 @@ _PHRASES = {
         "Segurança": "Безопасность",
         "Senhas": "Пароли",
         "Fotos & Mídias": "Фото и медиа",
+        "Fotos && Mídias": "Фото и медиа",
         "Gerador": "Генератор",
         "Contatos": "Контакты",
         "Catálogo Telefônico": "Телефонный каталог",
@@ -523,26 +502,5 @@ _PHRASES = {
         "Fechar": "Закрыть",
         "Visualizador de imagens": "Просмотр изображений",
         "Desbloquear": "Разблокировать",
-    },
-    "pt-PT": {
-        "Configurações": "Definições",
-        "Aparência": "Aspeto",
-        "Sobre": "Acerca",
-        "Senhas": "Palavras-passe",
-        "Fotos & Mídias": "Fotografias e multimédia",
-        "Contatos": "Contactos",
-        "Catálogo Telefônico": "Catálogo telefónico",
-        "Novo contato": "Novo contacto",
-        "Editar": "Editar",
-        "Excluir": "Eliminar",
-        "Atualizar": "Atualizar",
-        "Pesquisar nome, telefone, empresa ou categoria": "Pesquisar nome, telefone, empresa ou categoria",
-        "Somente neste dispositivo": "Apenas neste dispositivo",
-        "Confirmar antes de fechar o aplicativo": "Confirmar antes de fechar a aplicação",
-        "Criar backups automáticos ao salvar o cofre": "Criar cópias de segurança automáticas ao guardar o cofre",
-        "Bloquear o cofre ao minimizar": "Bloquear o cofre ao minimizar",
-        "Iniciar minimizado": "Iniciar minimizado",
-        "Sair": "Sair",
-        "Ajuda": "Ajuda",
     },
 }

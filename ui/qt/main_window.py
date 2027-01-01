@@ -43,6 +43,8 @@ from ui.widgets.animated import AnimatedButton, StatusIndicator
 from utils.config_manager import ConfigManager
 from utils.caminhos import get_personal_data_root
 from utils.startup_metrics import startup_metrics
+from utils.system_logger import system_logger
+from utils.version import DISPLAY_VERSION, NAME, VERSION
 
 
 PAGE_DEFINITIONS = (
@@ -58,7 +60,7 @@ PAGE_DEFINITIONS = (
 PAGE_ICONS = {
     "vault": "key",
     "images": "image",
-    "password": "key",
+    "password": "magic-wand",
     "contacts": "users",
     "security": "shield-check",
     "settings": "gear",
@@ -132,7 +134,7 @@ class MainWindow(QMainWindow):
         self._tutorial_launch_timer = QTimer(self)
         self._tutorial_launch_timer.setSingleShot(True)
         self._tutorial_launch_timer.timeout.connect(self._launch_pending_tutorial)
-        self.setWindowTitle("FortiCore Sentinel 1.0 Beta")
+        self.setWindowTitle(f"{NAME} {DISPLAY_VERSION}")
         app_icon = load_app_icon()
         if not app_icon.isNull():
             self.setWindowIcon(app_icon)
@@ -178,7 +180,7 @@ class MainWindow(QMainWindow):
         brand = QLabel("FortiCore Sentinel")
         brand.setObjectName("brandName")
         header_layout.addWidget(brand)
-        version = QLabel("1.0 Beta")
+        version = QLabel(DISPLAY_VERSION)
         version.setObjectName("versionBadge")
         header_layout.addWidget(version)
         header_layout.addStretch(1)
@@ -193,7 +195,7 @@ class MainWindow(QMainWindow):
         navigation_layout.setSpacing(4)
         self.navigation_buttons = []
         for index, (_key, label) in enumerate(PAGE_DEFINITIONS):
-            button = AnimatedButton(label)
+            button = AnimatedButton(label.replace("&", "&&"))
             button.setObjectName("navigationButton")
             button.setIcon(
                 phosphor_icon(PAGE_ICONS[_key], COLORS["primary"])
@@ -264,6 +266,7 @@ class MainWindow(QMainWindow):
 
         local_status = QLabel("Armazenamento local · sem sincronização em nuvem")
         local_status.setObjectName("mutedText")
+        local_status.setContentsMargins(0, 0, 12, 0)
         self.statusBar().addPermanentWidget(local_status)
         self.statusBar().showMessage("FortiCore Sentinel pronto.")
         quit_action = self.menuBar().addAction("Sair")
@@ -426,6 +429,9 @@ class MainWindow(QMainWindow):
 
 
     def _refresh_vault_indicator(self):
+        if self.demo_environment.is_active():
+            self.vault_indicator.set_status("Modo demonstração", True)
+            return
         unlocked = not self.keepass_manager.is_database_locked()
         self.vault_indicator.set_status(
             "Cofre desbloqueado" if unlocked else "Cofre bloqueado",
@@ -579,6 +585,7 @@ class MainWindow(QMainWindow):
         application = QApplication.instance()
         if application is not None:
             application.removeEventFilter(self)
+        system_logger.log("info", "application", "Encerramento solicitado.")
         event.accept()
 
     def apply_language(self):
@@ -631,8 +638,8 @@ def create_application(argv=None):
     application = QApplication.instance()
     if application is None:
         application = QApplication(argv or [])
-    application.setApplicationName("FortiCore Sentinel")
-    application.setApplicationVersion("1.0 Beta")
+    application.setApplicationName(NAME)
+    application.setApplicationVersion(VERSION)
     app_icon = load_app_icon()
     if not app_icon.isNull():
         application.setWindowIcon(app_icon)
@@ -701,6 +708,7 @@ def run_qt_pilot(argv=None) -> int:
                 keepass_manager=keepass_manager,
                 authentication_service=authentication,
             )
+            system_logger.log("info", "application", "Inicialização concluída.")
         if splash.failures:
             window.statusBar().showMessage(
                 f"Inicialização concluída com {len(splash.failures)} alerta(s); "
@@ -752,6 +760,12 @@ def run_qt_pilot(argv=None) -> int:
     except Exception as error:
         stage = startup_metrics.current_stage
         system_error_code = _windows_error_code(error)
+        system_logger.log(
+            "critical",
+            "application",
+            "Falha crítica durante a inicialização.",
+            {"stage": stage, "exception": type(error).__name__, "win_error": system_error_code},
+        )
         startup_metrics.record_error(
             stage,
             error,

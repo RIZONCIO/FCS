@@ -415,9 +415,8 @@ class ImageGalleryPage(QWidget):
             )
         )
 
-        actions = QGridLayout()
-        actions.setHorizontalSpacing(8)
-        actions.setVerticalSpacing(6)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.import_button = QPushButton("Importar / otimizar sem perdas")
         self.import_button.clicked.connect(lambda: self.import_images("lossless"))
         self.lossy_button = QPushButton("Importar com perdas…")
@@ -441,10 +440,10 @@ class ImageGalleryPage(QWidget):
             self.delete_button,
             self.refresh_button,
         )
-        for index, button in enumerate(action_buttons):
-            actions.addWidget(button, index // 4, index % 4)
-        for column in range(4):
-            actions.setColumnStretch(column, 1)
+        for button in action_buttons:
+            actions.addWidget(button)
+        actions.addStretch(1)
+        self.import_button.setObjectName("primaryButton")
         layout.addLayout(actions)
 
         filters = QGridLayout()
@@ -474,6 +473,7 @@ class ImageGalleryPage(QWidget):
         self.sort_order = QPushButton("↑")
         self.sort_order.setToolTip("Alternar ordem crescente/decrescente")
         self.sort_order.setCheckable(True)
+        self.sort_order.setFixedWidth(36)
         self.sort_order.toggled.connect(self._populate_views)
         filters.addWidget(self.sort_order, 1, 2)
         self.duplicates_only = QCheckBox("Duplicadas")

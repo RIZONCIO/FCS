@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from ui.assets.icons import load_app_icon
 from utils.translations import translate_text, translate_widget_tree
 from utils.startup_metrics import startup_metrics
+from utils.version import DISPLAY_VERSION, NAME
 
 
 class _StartupCheckWorker(QObject):
@@ -211,7 +212,7 @@ class QtStartupSplash(QDialog):
         self.config_manager = config_manager
         self._checks_done = False
         self._checks_started = False
-        self.setWindowTitle("FortiCore Sentinel 1.0 Beta")
+        self.setWindowTitle(f"{NAME} {DISPLAY_VERSION}")
         self.setWindowFlags(Qt.WindowType.SplashScreen)
         self.setModal(True)
         self.setFixedWidth(520)
@@ -232,7 +233,7 @@ class QtStartupSplash(QDialog):
         title = QLabel("FortiCore Sentinel")
         title.setObjectName("brandName")
         branding.addWidget(title)
-        branding.addWidget(QLabel("1.0 Beta"))
+        branding.addWidget(QLabel(DISPLAY_VERSION))
         logo_row.addLayout(branding, 1)
         layout.addLayout(logo_row)
         motto = QLabel("Sua vida digital, sob sua proteção.")

@@ -61,6 +61,11 @@ QFrame#heroCard {
     border-radius: 12px;
 }
 
+QFrame#vaultHeader {
+    background-color: transparent;
+    border: none;
+}
+
 QScrollArea#passwordGeneratorScroll,
 QWidget#passwordGeneratorViewport,
 QWidget#passwordGeneratorContent {
@@ -163,25 +168,25 @@ QPushButton:pressed {
 }
 
 QPushButton:disabled {
-    color: @SUBTLE@;
+    color: @TEXT_DISABLED@;
     background-color: @SURFACE@;
     border-color: @BORDER@;
 }
 
 QPushButton#primaryButton {
     color: @WHITE@;
-    background-color: @PRIMARY@;
-    border-color: @PRIMARY@;
+    background-color: @SECONDARY@;
+    border-color: @SECONDARY@;
     font-weight: 650;
 }
 
 QPushButton#primaryButton:hover {
-    background-color: @PRIMARY_HOVER@;
-    border-color: @PRIMARY_HOVER@;
+    background-color: @PRIMARY@;
+    border-color: @PRIMARY@;
 }
 
 QPushButton#primaryButton:disabled {
-    color: @SUBTLE@;
+    color: @TEXT_DISABLED@;
     background-color: @SURFACE@;
     border-color: @BORDER@;
 }
@@ -347,6 +352,68 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 
 QCheckBox, QRadioButton {
     spacing: 8px;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1.5px solid @SUBTLE@;
+    border-radius: 5px;
+    background-color: transparent;
+}
+
+QCheckBox::indicator:hover {
+    border: 1.5px solid @PRIMARY@;
+}
+
+QCheckBox::indicator:checked {
+    border: none;
+    background-color: @SECONDARY@;
+    image: url("@ASSET_ROOT@/icons/checkbox-check.svg");
+}
+
+QCheckBox::indicator:indeterminate {
+    border: none;
+    background-color: @SECONDARY@;
+    image: url("@ASSET_ROOT@/icons/checkbox-partial.svg");
+}
+
+QCheckBox::indicator:focus {
+    outline: 2px solid @PRIMARY_LIGHT@;
+}
+
+QCheckBox::indicator:disabled {
+    border: 1.5px solid @SUBTLE@;
+    background-color: @SURFACE@;
+}
+
+QCheckBox::indicator:checked:disabled,
+QCheckBox::indicator:indeterminate:disabled {
+    border: none;
+    background-color: @SUBTLE@;
+}
+
+QTableWidget::indicator,
+QListWidget::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1.5px solid @SUBTLE@;
+    border-radius: 5px;
+    background-color: transparent;
+}
+
+QTableWidget::indicator:checked,
+QListWidget::indicator:checked {
+    border: none;
+    background-color: @SECONDARY@;
+    image: url("@ASSET_ROOT@/icons/checkbox-check.svg");
+}
+
+QTableWidget::indicator:indeterminate,
+QListWidget::indicator:indeterminate {
+    border: none;
+    background-color: @SECONDARY@;
+    image: url("@ASSET_ROOT@/icons/checkbox-partial.svg");
 }
 
 QFrame#mascotEmptyState {

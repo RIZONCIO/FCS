@@ -19,6 +19,10 @@ class CorruptSecurityState(ValueError):
     pass
 
 
+class SecurityStateUnavailable(RuntimeError):
+    pass
+
+
 class SecurityState:
     STATE_NAME = "authentication_security.json"
     KEY_NAME = ".authentication_security.key"
@@ -63,7 +67,12 @@ class SecurityState:
     def _get_key(self, create: bool = True) -> bytes:
         account = SecureSecretStore.account("security-state-hmac", str(self.directory))
         store = SecureSecretStore()
-        protected = store.get(account)
+        try:
+            protected = store.get(account)
+        except SecureSecretStoreError as error:
+            raise SecurityStateUnavailable(
+                "O segredo de integridade não pôde ser acessado no armazenamento seguro."
+            ) from error
         if protected:
             try:
                 return bytes.fromhex(protected)
@@ -77,7 +86,7 @@ class SecurityState:
                 store.set(account, key.hex())
                 self.key_path.unlink()
             except (OSError, SecureSecretStoreError) as error:
-                raise CorruptSecurityState(
+                raise SecurityStateUnavailable(
                     "Não foi possível migrar a chave de integridade para armazenamento seguro."
                 ) from error
             return key
@@ -87,7 +96,7 @@ class SecurityState:
         try:
             store.set(account, key.hex())
         except SecureSecretStoreError as error:
-            raise CorruptSecurityState(
+            raise SecurityStateUnavailable(
                 "Não foi possível criar a chave de integridade segura."
             ) from error
         return key
@@ -98,7 +107,16 @@ class SecurityState:
     def _load(self) -> None:
         if not self.state_path.exists():
             self.integrity_valid = True
-            self._save(initial=True)
+            try:
+                self._save(initial=True)
+            except (OSError, SecureSecretStoreError, SecurityStateUnavailable, CorruptSecurityState) as error:
+                self.integrity_valid = False
+                self.load_failure = {
+                    "exception_type": type(error).__name__,
+                    "cause_types": [type(error).__name__],
+                    "system_error_code": getattr(error, "winerror", None),
+                }
+                self.data = self._default_data()
             return
         try:
             raw = self.state_path.read_text(encoding="utf-8")
@@ -131,6 +149,7 @@ class SecurityState:
             OSError,
             json.JSONDecodeError,
             CorruptSecurityState,
+            SecurityStateUnavailable,
             KeyError,
             TypeError,
             ValueError,

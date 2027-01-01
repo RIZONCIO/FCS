@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QProgressBar,
@@ -161,6 +162,7 @@ class PhoneCatalogPage(QWidget):
 
         actions = QHBoxLayout()
         self.add_button = QPushButton("Novo contato")
+        self.add_button.setObjectName("primaryButton")
         self.add_button.clicked.connect(self.add_contact)
         self.edit_button = QPushButton("Editar")
         self.edit_button.clicked.connect(self.edit_contact)
@@ -183,13 +185,18 @@ class PhoneCatalogPage(QWidget):
             self.edit_button,
             self.delete_button,
             self.details_button,
-            self.import_button,
-            self.export_vcf_button,
-            self.export_csv_button,
-            self.qr_button,
-            self.refresh_button,
         ):
             actions.addWidget(button)
+        more_menu = QMenu(self)
+        more_menu.addAction("Importar VCF/CSV", self.import_contacts)
+        more_menu.addAction("Exportar VCF", lambda: self.export_contacts(".vcf"))
+        more_menu.addAction("Exportar CSV", lambda: self.export_contacts(".csv"))
+        more_menu.addAction("Compartilhar por QR", self.share_qr)
+        more_menu.addAction("Atualizar", self.refresh)
+        more_button = QPushButton("Mais")
+        more_button.setMenu(more_menu)
+        actions.addWidget(more_button)
+        actions.addStretch(1)
         layout.addLayout(actions)
 
         filters = QHBoxLayout()
@@ -218,10 +225,18 @@ class PhoneCatalogPage(QWidget):
         self.table.setSortingEnabled(True)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemDoubleClicked.connect(lambda: self.view_contact())
+        self.table.itemSelectionChanged.connect(self._update_selection_actions)
         layout.addWidget(self.table, 1)
 
     def _vault_unlocked(self):
         return not self.manager.is_database_locked()
+
+    def _update_selection_actions(self):
+        selected = self._selected_contact_id() is not None
+        unlocked = self._vault_unlocked()
+        self.edit_button.setEnabled(unlocked and selected)
+        self.delete_button.setEnabled(unlocked and selected)
+        self.details_button.setEnabled(unlocked and selected)
 
     def refresh(self):
         selected_id = self._selected_contact_id()
@@ -237,6 +252,7 @@ class PhoneCatalogPage(QWidget):
             self.qr_button,
         ):
             button.setEnabled(unlocked)
+        self._update_selection_actions()
         if not unlocked:
             self.clear_sensitive_data()
             self.state_label.setText(

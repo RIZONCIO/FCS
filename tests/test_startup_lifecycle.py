@@ -271,8 +271,8 @@ def test_python_startup_presents_real_main_window_and_exits_cleanly(
         def delete(self, account):
             self.secrets.pop(account, None)
 
-    personal_root = tmp_path / "FortiCoreSentinel"
-    vault_path = personal_root / "Cofre"
+    personal_root = tmp_path / "FortiCore Sentinel"
+    vault_path = personal_root / "Vault176235"
     vault_path.mkdir(parents=True)
     (vault_path / "app_config.json").write_text(
         json.dumps(
@@ -292,6 +292,19 @@ def test_python_startup_presents_real_main_window_and_exits_cleanly(
     monkeypatch.setattr(
         "core.authentication_service.SecureSecretStore", _MemorySecretStore
     )
+    startup_dialogs = []
+    exit_prompts = []
+    monkeypatch.setattr(
+        main_window.QMessageBox,
+        "critical",
+        lambda *args: startup_dialogs.append(args),
+    )
+    monkeypatch.setattr(
+        main_window.QMessageBox,
+        "question",
+        lambda *args: exit_prompts.append(args)
+        or main_window.QMessageBox.StandardButton.Yes,
+    )
     original_show_normal = main_window.MainWindow.showNormal
     visibility = []
 
@@ -307,8 +320,10 @@ def test_python_startup_presents_real_main_window_and_exits_cleanly(
     finally:
         ConfigManager._instance = None
 
-    report_path = personal_root / "Logs" / "startup-performance.json"
+    report_path = tmp_path / "FortiCoreSentinel" / "Logs" / "startup-performance.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert startup_dialogs == []
+    assert exit_prompts == []
     assert visibility == [True]
     assert report["milestones_ms"]["main_window_shown"] >= 0
     assert report["milestones_ms"]["event_loop_responsive"] >= 0

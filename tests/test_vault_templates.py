@@ -4,6 +4,7 @@ Testes unitários para o cadastro flexível de modelos e campos personalizados n
 
 import os
 import pytest
+pytest.importorskip("ui.tabs.vault_tab", reason="Aba Tkinter legada removida na migracao PySide6")
 from unittest.mock import patch
 from core.keepass_manager import KeePassManager
 from ui.tabs.vault_tab import ENTRY_TEMPLATES

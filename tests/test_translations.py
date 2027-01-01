@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
 
 from utils.translations import (
+    SUPPORTED_LANGUAGES,
     translate_text,
     translate_widget_tree,
 )
@@ -22,9 +23,15 @@ class Config:
 
 def test_translation_catalog_changes_core_visible_text():
     assert translate_text(Config("en"), "Configurações") == "Settings"
-    assert translate_text(Config("pt-PT"), "Senhas") == "Palavras-passe"
+    assert translate_text(Config("pt-PT"), "Senhas") == "Senhas"
     assert translate_text(Config("es"), "Novo contato") == "Nuevo contacto"
     assert translate_text(Config("ru"), "Excluir") == "Удалить"
+
+
+def test_portuguese_portugal_is_removed_from_supported_languages():
+    codes = [code for code, _label in SUPPORTED_LANGUAGES]
+    assert codes == ["pt-BR", "en", "es", "ru"]
+    assert translate_text(Config("pt-PT"), "Configurações") == "Configurações"
 
 
 def test_widget_tree_translation_reaches_labels_buttons_and_placeholders():

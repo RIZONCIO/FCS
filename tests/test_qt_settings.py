@@ -158,7 +158,7 @@ def test_settings_page_uses_shared_palette_and_category_navigation(
     window, _config = _create_window(tmp_path)
     settings = window.settings_page
 
-    assert settings.categories.count() == 5
+    assert settings.categories.count() == 7
     assert [
         settings.category_list.item(index).text()
         for index in range(settings.category_list.count())
@@ -168,9 +168,17 @@ def test_settings_page_uses_shared_palette_and_category_navigation(
         "Notificações",
         "Efeitos sonoros",
         "Comportamento",
+        "Logs do Sistema",
+        "Backup e Armazenamento",
     ]
     assert settings.category_list.item(0).icon().isNull() is False
     assert settings.category_list.item(0).data(Qt.ItemDataRole.UserRole) == 0
+    assert settings.category_panel.minimumWidth() == 280
+    assert settings.category_panel.maximumWidth() == 280
+    assert (
+        settings.category_list.horizontalScrollBarPolicy()
+        == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
     assert not any(
         label.text() == "Paleta FortiCore ativa"
         for label in settings.findChildren(QLabel)

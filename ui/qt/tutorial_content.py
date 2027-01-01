@@ -145,7 +145,7 @@ TUTORIAL_DEFINITIONS: Dict[str, List[TutorialStep]] = {
             step_id="vault_backup",
             title="Backup e Restauração",
             content=(
-                "Use 'Backup' para exportar uma cópia criptografada (.kdbx) verificada por "
+                "Use 'Backup' para exportar uma cópia criptografada (.fcbak) verificada por "
                 "HMAC e 'Restaurar' para recuperar um backup salvo. Na demonstração, essas "
                 "ações apenas explicam o processo sem alterar arquivos."
             ),

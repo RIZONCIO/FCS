@@ -17,7 +17,7 @@ em um banco local protegido, sem exigir sincronização em nuvem.
 - Backup, verificação de integridade e recuperação
 - Environment Inspector
 - Temas visuais, modos claro/escuro e efeitos sonoros locais
-- Idiomas: português brasileiro, português de Portugal, inglês, espanhol e russo
+- Idiomas: português brasileiro, inglês, espanhol e russo
 - Verificação individual de e-mails vazados por meio do XposedOrNot
 
 ## Privacidade e segurança
@@ -36,8 +36,10 @@ do sistema continuam sendo responsabilidade do usuário.
 
 ## Compatibilidade
 
-FortiCore usa Python e uma interface Qt; o suporte operacional principal é Windows.
-Bancos `.kdbx` podem ser utilizados por clientes KeePass compatíveis.
+O desenvolvimento e a compilação usam Python; a distribuição Windows `onedir`
+inclui o runtime Python e as bibliotecas Qt/Python necessários. O usuário final
+não precisa instalar Python ou PySide6. Bancos `.kdbx` podem ser utilizados por
+clientes KeePass compatíveis.
 
 Requisitos gerais de desenvolvimento:
 
@@ -97,13 +99,18 @@ informações privadas em issues, commits ou relatórios.
 
 | Diretório | Finalidade |
 |---|---|
-| `C:\Program Files\FortiCoreSentinel\` | Instalação, executável, bibliotecas e recursos estáticos. Não contém dados pessoais. |
-| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\` | Cofre, HMAC, estado de autenticação, configurações, backups e relatórios locais. |
-| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\backups\` | Backups automáticos e pacotes de recuperação. |
-| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\environment_reports\` | Relatórios criptografados do Environment Inspector. |
-| `%LOCALAPPDATA%\FortiCoreSentinel\Cofre\.migration-backup\` | Cópia preservada da instalação anterior durante a migração. |
+| `C:\Program Files\FortiCoreSentinel\` | Executável, runtime Python, bibliotecas e recursos estáticos. Não contém dados pessoais. |
+| `%LOCALAPPDATA%\FortiCore Sentinel\Vault176235\` | KDBX, assinatura HMAC, autenticação, configurações, backups e relatórios locais. |
+| `%LOCALAPPDATA%\FortiCore Sentinel\Vault176235\backups\` | Backups automáticos e pacotes de recuperação criptografados. |
+| `%LOCALAPPDATA%\FortiCore Sentinel\Vault176235\environment_reports\` | Relatórios do Environment Inspector. |
+| `%LOCALAPPDATA%\FortiCoreSentinel\Logs\` | Diagnósticos operacionais sem dados do cofre ou segredos. |
 
-O diretório é separado por conta Windows. Execuções pelo Python e pelo executável utilizam os mesmos caminhos de dados. Arquivos exportados pelo usuário podem ser gravados em uma pasta escolhida explicitamente e não fazem parte do armazenamento automático.
+Os dados são separados por conta Windows. A primeira execução procura os caminhos
+legados do perfil, da pasta de trabalho e da instalação; migra por cópia, valida
+KDBX, HMAC e estado de autenticação, e mantém a origem. Se a validação ou a
+migração falhar, a aplicação bloqueia a criação de um cofre vazio. Arquivos
+exportados pelo usuário podem ser gravados em uma pasta escolhida explicitamente
+e não fazem parte do armazenamento automático.
 
 ## Build Windows reproduzível
 
@@ -122,6 +129,18 @@ powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -Version "1.0.0"
 O script utiliza `FortiCoreSentinel.spec`, gera
 `dist\FortiCoreSentinel-1.0.0-windows.zip`, cria
 `dist\SHA256SUMS.txt` e não empacota o diretório `cofre`, testes, caches ou cofres reais.
+A compilação verifica `python313.dll`, o plugin Qt `qwindows.dll`, fontes e ícone.
+Para gerar o instalador, instale o Inno Setup 6 e execute:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_installer.ps1 -Version "1.0.0"
+```
+
+O instalador coloca somente o aplicativo em `Program Files`, cria atalhos e usa
+o desinstalador padrão sem remover dados em `%LOCALAPPDATA%`. Se o redistribuível
+VC++ x64 for necessário, disponibilize-o localmente como
+`redist\vc_redist.x64.exe`; o instalador oferece a instalação como opção visível,
+sem download automático. A compilação não busca dependências em rede.
 
 ## Desempenho de inicialização
 

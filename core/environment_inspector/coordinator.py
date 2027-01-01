@@ -15,10 +15,11 @@ from core.environment_inspector.modules import (
     audit_system,
 )
 from core.environment_inspector.windows_adapter import windows_version
+from utils.version import VERSION
 
 
 class EnvironmentInspector:
-    def __init__(self, root: Optional[str] = None, forticore_version: str = "1.0 Beta"):
+    def __init__(self, root: Optional[str] = None, forticore_version: str = VERSION):
         self.root = root
         self.forticore_version = forticore_version
         self.cancel_event = threading.Event()
